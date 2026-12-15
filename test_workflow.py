@@ -1,0 +1,110 @@
+import functools
+import http.server
+import os
+import subprocess
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+state = tempfile.TemporaryDirectory()
+os.environ['REVIEW_DATA'] = state.name
+
+from app import app
+
+
+class Workflow(unittest.TestCase):
+    def test_review_from_remote(self):
+        with tempfile.TemporaryDirectory() as root:
+            work = Path(root) / 'source'
+            work.mkdir()
+
+            def git(*args):
+                return subprocess.check_output(['git', '-C', str(work), *args],
+                                               stderr=subprocess.DEVNULL).decode().strip()
+
+            git('init', '-b', 'main')
+            git('config', 'user.name', 'Fixture')
+            git('config', 'user.email', 'fixture@example.com')
+            path = work / 'example.txt'
+            path.write_text('original\n')
+            git('add', '.')
+            git('commit', '-m', 'Base')
+            git('switch', '-c', 'topic')
+            path.write_text('second snapshot\n')
+            git('commit', '-am', 'First change')
+            first = git('rev-parse', 'HEAD')
+            git('branch', 'first')
+            path.write_text('third snapshot\n')
+            git('commit', '-am', 'Second change')
+            git('clone', '--bare', str(work), str(Path(root) / 'fixture.git'))
+            git('--git-dir=' + str(Path(root) / 'fixture.git'), 'update-server-info')
+            handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=root)
+            with http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    self.workflow(f'http://127.0.0.1:{server.server_port}/fixture.git', first)
+                finally:
+                    server.shutdown()
+                    thread.join()
+
+    def workflow(self, remote, first):
+        owner, reviewer = app.test_client(), app.test_client()
+        self.assertEqual(owner.get('/signup').status_code, 200)
+
+        def post(client, route, **fields):
+            with client.session_transaction() as session:
+                fields['csrf'] = session['csrf']
+            response = client.post(route, data=fields)
+            self.assertEqual(response.status_code, 302, response.get_data(as_text=True)[:800])
+            return response
+
+        def page(client, route, *texts):
+            response = client.get(route)
+            self.assertEqual(response.status_code, 200)
+            body = response.get_data(as_text=True)
+            for text in texts:
+                self.assertIn(text, body)
+            return body
+
+        for client, user in ((owner, 'owner'), (reviewer, 'reviewer')):
+            client.get('/signup')
+            post(client, '/signup', name=user, password='sample-secret')
+            client.get('/')
+        post(owner, '/repos', name='Remote fixture', url=remote)
+        home = page(owner, '/', 'Cloned Remote fixture')
+        import re
+        repo = re.search(r'<option value="([a-f0-9]+)">', home)[1]
+        url = post(owner, '/reviews', title='Compare the file', repo=repo, base='main', head=first).location
+        self.assertTrue(url.startswith('/reviews/'))
+        page(owner, url, 'original', 'second snapshot')
+        post(reviewer, url, action='join')
+        post(reviewer, url, action='vote', vote='-1')
+        post(reviewer, url, action='approve', revision='1')
+        page(owner, url, 'Approved by reviewer')
+        post(owner, url, action='revision', head='topic')
+        page(owner, url + '?old=1&new=2', 'second snapshot', 'third snapshot')
+        self.assertNotIn('Approved by reviewer', page(owner, url))
+        for side, content in ((1, 'On the left'), (2, 'On the right')):
+            post(reviewer, url, action='comment', side=side, line=1, comment=content,
+                 old=1, new=2, path='example.txt')
+        page(owner, url + '?old=1&new=2', 'On the left', 'On the right')
+        self.assertNotIn('On the left', page(owner, url + '?old=0&new=2'))
+        post(owner, url, action='state', comment_id=1, value='addressed')
+        post(owner, url, action='read:1', comment_id=1)
+        post(owner, url, action='archive:1', comment_id=1)
+        self.assertNotIn('On the left', page(owner, url + '?tab=comments'))
+        page(owner, url + '?tab=comments&archive=1', 'On the left', 'Restore', 'Addressed')
+        page(reviewer, url + '?tab=comments', 'On the left')
+        post(owner, url, action='archive', comment_id=1, value='0')
+        page(owner, url + '?tab=comments', 'On the left', 'is-read')
+        post(owner, url, action='file-read', old=1, new=2, path='example.txt', value='1')
+        page(owner, url + '?old=1&new=2', 'file-read')
+        page(owner, url + '?tab=commits&old=1&new=2', 'Second change')
+        page(owner, url + '?tab=activity', 'published revision 2', 'approved revision 1')
+        post(reviewer, url, action='leave')
+
+
+if __name__ == '__main__':
+    unittest.main()

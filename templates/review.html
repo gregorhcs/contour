@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% block title %}{{ review.title }}{% endblock %}
+{% macro hidden(name, value) %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endmacro %}
+{% macro fields() %}
+{{ hidden('csrf', session.csrf) }}{{ hidden('tab', tab) }}{{ hidden('old', low) }}{{ hidden('new', high) }}{{ hidden('path', path) }}
+{% if archived %}{{ hidden('archive', '1') }}{% endif %}{% if full %}{{ hidden('full', '1') }}{% endif %}
+{% endmacro %}
+{% macro icon(kind) %}
+<svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+{% if kind == 'eye' %}<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/>
+{% elif kind == 'restore' %}<path d="m9 6-5 5 5 5M4 11h10a5 5 0 0 1 5 5v2"/>
+{% elif kind == 'archive' %}<path d="M4 8h16v12H4zM3 4h18v4H3zM10 12h4"/>
+{% elif kind == 'open' %}<path fill="currentColor" d="M5 4h12l-3 4 3 4H5z"/><path d="M5 4v16"/>
+{% elif kind == 'resolved' %}<path d="m6 7 3 3 8-7M6 15l3 3 8-7"/>
+{% else %}<path d="m5 12 4 4L19 6"/>{% endif %}</svg>
+{% endmacro %}
+{% macro comment(c) %}
+<article class="comment {{ 'is-read' if c.is_read else '' }}" id="comment-{{ c.id }}">
+<details {% if not c.is_read or archived %}open{% endif %}>
+<summary><span class="state {{ c.state }}">{{ icon(c.state) }}{{ c.state|capitalize }}</span><strong>{{ c.name }}</strong><small>{{ 'Base' if c.revision == 0 else 'Rev ' ~ c.revision }}</small></summary>
+<p>{{ c.body }}</p>
+{% if tab == 'comments' %}<small>{{ c.path }}{{ ':' ~ c.line if c.line else '' }} · {{ c.created }} UTC</small>
+{% if not archived %}<a class="context" href="{{ url_for('review', review_id=review.id, old=(c.revision-1 if c.revision else 0), new=(c.revision or 1), path=c.path, full=1) }}#comment-{{ c.id }}">View in diff</a>{% endif %}
+{% endif %}
+</details>
+<form method="post" class="comment-tools">{{ fields() }}{{ hidden('comment_id', c.id) }}
+{% if archived %}{{ hidden('value','0') }}<button name="action" value="archive" title="Restore comment" class="black-icon">{{ icon('restore') }} Restore</button>
+{% else %}
+<button name="action" value="read:{{ '0' if c.is_read else '1' }}" title="{{ 'Mark unread' if c.is_read else 'Mark read' }}" aria-label="{{ 'Mark unread' if c.is_read else 'Mark read' }}" class="black-icon">{{ icon('eye') }}</button>
+<button name="action" value="archive:1" title="Archive comment" aria-label="Archive comment" class="black-icon">{{ icon('archive') }}</button>
+{% if g.user.id == c.author or g.user.id == review.owner %}
+<select name="value" aria-label="Comment state">
+{% for state in ('open','addressed','resolved') %}<option value="{{ state }}" {% if state == c.state %}selected{% endif %}>{{ state|capitalize }}</option>{% endfor %}
+</select><button name="action" value="state">Set</button>
+{% else %}{{ hidden('value','') }}{% endif %}
+{% endif %}</form>
+</article>
+{% endmacro %}
+{% macro add_comment(side, line='') %}
+<button type="button" class="{{ 'line-add' if line else 'quiet' }}" data-comment data-side="{{ side }}" data-line="{{ line }}"
+aria-label="{{ 'Comment on line ' ~ line if line else 'Add file comment' }}">{{ '+' if line else '+ File comment' }}</button>
+{% endmacro %}
+{% block content %}
+<div class="review-header">
+<div><a class="back" href="{{ url_for('home') }}">{{ review.repo_name }} / Reviews</a><h1>{{ review.title }}</h1></div>
+<span class="badge {{ 'approved' if review.approved_by else '' }}">{{ ('Approved by ' ~ review.approver) if review.approved_by else 'Open' }}</span>
+</div>
+<nav class="tabs" aria-label="Review sections">{% for item in ('files','commits','activity','comments') %}
+<a href="{{ url_for('review',review_id=review.id,tab=item,old=low,new=high) }}" {% if tab==item %}aria-current="page"{% endif %}>{{ item|capitalize }}</a>
+{% endfor %}</nav>
+<div class="layout"><div class="work">
+{% if tab in ('files','commits') %}
+<form method="get" class="compare card">
+{{ hidden('tab',tab) }}
+<label>From<select name="old">{% for r in revisions[:-1] %}<option value="{{ r.number }}" {% if r.number==low %}selected{% endif %}>{{ 'Base' if not r.number else 'Revision ' ~ r.number }} · {{ r.oid[:8] }}</option>{% endfor %}</select></label>
+<span aria-hidden="true">→</span>
+<label>To<select name="new">{% for r in revisions[1:] %}<option value="{{ r.number }}" {% if r.number==high %}selected{% endif %}>Revision {{ r.number }} · {{ r.oid[:8] }}</option>{% endfor %}</select></label>
+<button class="primary">Compare</button>
+</form>
+{% endif %}
+{% if tab == 'files' %}
+<div class="files-layout"><nav class="file-nav card" aria-label="Changed files"><h2>Files <small>{{ paths|length }}</small></h2>
+{% for file in paths %}<a href="{{ url_for('review',review_id=review.id,old=low,new=high,path=file) }}" title="{{ file }}"
+{% if file == path %}aria-current="page"{% endif %} class="{{ 'file-read' if file in marked else '' }}">{{ file }}</a>{% else %}<p>No changed files.</p>{% endfor %}
+</nav>
+{% if path %}<section class="diff card {{ 'file-read' if path in marked else '' }}">
+<header class="diff-head"><strong>{{ path }}</strong>
+<div><a class="quiet" href="{{ url_for('review', review_id=review.id, old=low, new=high, path=path, full=0 if full else 1) }}">{{ 'Show changes' if full else 'Show full file' }}</a>
+<form method="post">{{ fields() }}{{ hidden('value','0' if path in marked else '1') }}<button name="action" value="file-read" class="black-icon" title="{{ 'Mark file unread' if path in marked else 'Mark file read' }}" aria-label="{{ 'Mark file unread' if path in marked else 'Mark file read' }}">{{ icon('eye') }}</button></form></div></header>
+<div class="diff-sides">
+{% for side in (low,high) %}<div><strong>{{ 'Base' if not side else 'Revision ' ~ side }}</strong>{{ add_comment(side) }}
+{% for c in inline.get((side,none),[]) %}{{ comment(c) }}{% endfor %}</div>{% endfor %}
+</div>
+{% for heading, lines in groups %}<div class="hunk">{{ heading }}</div>
+{% for pair in lines %}<div class="diff-row">
+{% for entry in pair %}{% set side = low if loop.first else high %}
+<div class="diff-cell {{ entry[2] if entry else 'empty' }}">
+{% if entry %}<div class="line"><span class="line-no">{{ entry[0] }}</span>{{ add_comment(side,entry[0]) }}<code>{{ entry[1] }}</code></div>
+{% for c in inline.get((side,entry[0]),[]) %}{{ comment(c) }}{% endfor %}
+{% endif %}</div>
+{% endfor %}</div>{% endfor %}
+{% else %}<p class="panel">No textual changes in this comparison.</p>{% endfor %}
+</section>{% endif %}</div>
+<dialog id="comment-dialog"><form method="post" class="stack">{{ fields() }}
+<h2 id="comment-title">Add comment</h2>{{ hidden('action','comment') }}
+<input type="hidden" name="side"><input type="hidden" name="line">
+<label>Comment<textarea name="comment" rows="4" maxlength="12000" required></textarea></label>
+<div class="actions"><button type="button" data-close>Cancel</button><button class="primary">Post comment</button></div>
+</form></dialog>
+{% elif tab == 'commits' %}
+<ul class="review-list card">{% for oid,author,subject in history %}<li><code title="{{ oid }}">{{ oid[:12] }}</code><strong>{{ subject }}</strong><small>{{ author }}</small></li>{% else %}<li>No commits in this range.</li>{% endfor %}</ul>
+{% elif tab == 'activity' %}
+<ul class="review-list card">{% for entry in activity %}<li><span><strong>{{ entry.name }}</strong> {{ entry.text }}</span><small>{{ entry.created }} UTC</small></li>{% endfor %}</ul>
+{% else %}
+<div class="archive-switch"><a href="{{ url_for('review',review_id=review.id,tab='comments',archive=0 if archived else 1) }}">{{ 'Back to comments' if archived else 'View archived comments' }}</a></div>
+<div class="thread-list">{% for c in comments %}{{ comment(c) }}{% else %}<p class="card panel">{{ 'No archived comments.' if archived else 'No comments yet.' }}</p>{% endfor %}</div>
+{% endif %}
+</div>
+<aside class="card panel reviewers"><h2>Reviewers <small>{{ members|length }}</small></h2>
+<form method="post" class="actions">{{ fields() }}<button name="action" value="{{ 'leave' if member else 'join' }}">{{ 'Leave' if member else 'Join review' }}</button></form>
+<p class="votes"><span title="Thumbs up">👍 {{ members|selectattr('vote','equalto',1)|list|length }}</span><span title="Thumbs down">👎 {{ members|selectattr('vote','equalto',-1)|list|length }}</span></p>
+{% if member %}<form method="post" class="actions">{{ fields() }}{{ hidden('action','vote') }}
+<button name="vote" value="{{ 0 if member.vote==1 else 1 }}" aria-pressed="{{ 'true' if member.vote==1 else 'false' }}" aria-label="Thumbs up">👍</button>
+<button name="vote" value="{{ 0 if member.vote==-1 else -1 }}" aria-pressed="{{ 'true' if member.vote==-1 else 'false' }}" aria-label="Thumbs down">👎</button></form>
+{% if not review.approved_by and high == revisions[-1].number and low == 0 %}<form method="post" class="approve">{{ fields() }}{{ hidden('revision',high) }}<button class="primary" name="action" value="approve">Approve revision {{ high }}</button></form>{% endif %}{% endif %}
+<ul class="members">{% for person in members %}<li><span class="avatar">{{ person.name[0]|upper }}</span>{{ person.name }}{% if person.vote %}<span>{{ '👍' if person.vote == 1 else '👎' }}</span>{% endif %}</li>{% endfor %}</ul>
+{% if review.owner == g.user.id %}<details class="revision-add"><summary>Add revision</summary><form method="post" class="stack">{{ fields() }}
+<label>New head commit or ref<input name="head" required placeholder="feature or commit hash"></label><button name="action" value="revision">Publish revision</button>
+</form></details>{% endif %}
+</aside></div>
+{% endblock %}

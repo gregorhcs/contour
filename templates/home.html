@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="home-grid">
+<section>
+<h1>Reviews</h1>
+<ul class="review-list card">
+{% for review in reviews %}<li><a href="{{ url_for('review', review_id=review.id) }}"><strong>{{ review.title }}</strong><small>{{ review.repo_name }}</small></a><span class="badge {{ 'approved' if review.approved_by else '' }}">{{ 'Approved' if review.approved_by else 'Open' }}</span></li>
+{% else %}<li>No reviews yet.</li>{% endfor %}
+</ul>
+{% if repos %}
+<section class="card panel"><h2>New review</h2>
+<form method="post" action="{{ url_for('create_review') }}" class="stack">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<label>Repository<select name="repo">{% for repo in repos %}<option value="{{ repo.id }}">{{ repo.name }}</option>{% endfor %}</select></label>
+<label>Title<input name="title" maxlength="120" required></label>
+<div class="pair"><label>Base commit or ref<input name="base" placeholder="main" required></label><label>Head commit or ref<input name="head" placeholder="feature" required></label></div>
+<button class="primary">Create review</button>
+</form></section>
+{% endif %}
+</section>
+<aside><section class="card panel"><h2>Repositories</h2>
+<ul class="repo-list">{% for repo in repos %}
+<li><strong>{{ repo.name }}</strong><small>{{ repo.url }}</small>
+{% if repo.owner == g.user.id %}<form method="post" action="{{ url_for('fetch_repo', repo_id=repo.id) }}">
+<input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="quiet">Fetch updates</button></form>{% endif %}</li>
+{% else %}<li>No repositories yet.</li>{% endfor %}</ul>
+<form method="post" action="{{ url_for('add_repo') }}" class="stack">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<label>Name<input name="name" maxlength="100" required></label>
+<label>Git server URL<input name="url" type="url" placeholder="https://git.example.com/team/repo.git" required></label>
+<button class="primary">Clone repository</button>
+</form></section></aside>
+</div>
+{% endblock %}

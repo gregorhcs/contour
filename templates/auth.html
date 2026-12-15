@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block content %}
+<section class="auth card"><h1>{{ 'Create an account' if signup else 'Sign in' }}</h1>
+<form method="post" class="stack">
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<label>Username<input name="name" autocomplete="username" required maxlength="40"></label>
+<label>Password<input type="password" name="password" autocomplete="{{ 'new-password' if signup else 'current-password' }}" required maxlength="128"></label>
+{% if signup and invite %}<label>Invite code<input name="invite" type="password" required></label>{% endif %}
+<button class="primary">{{ 'Create account' if signup else 'Sign in' }}</button>
+</form>
+<a href="{{ url_for('signin' if signup else 'signup') }}">{{ 'Sign in instead' if signup else 'Create an account' }}</a>
+</section>
+{% endblock %}

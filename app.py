@@ -1,0 +1,378 @@
+import hmac
+import os
+import re
+import secrets
+import shutil
+import sqlite3
+import uuid
+from pathlib import Path
+
+from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for
+from werkzeug.security import check_password_hash, generate_password_hash
+
+import gitrepo
+
+ROOT = Path(__file__).parent
+DATA = Path(os.environ.get('REVIEW_DATA', ROOT / 'data'))
+DATA.mkdir(parents=True, exist_ok=True)
+(DATA / 'repos').mkdir(exist_ok=True)
+secret = DATA / 'session-secret'
+if not secret.exists():
+    candidate = DATA / f'.secret-{uuid.uuid4().hex}'
+    candidate.write_text(secrets.token_hex(32), encoding='ascii')
+    try:
+        candidate.chmod(0o600)
+        os.link(candidate, secret)
+    except FileExistsError:
+        pass
+    finally:
+        candidate.unlink()
+app = Flask(__name__)
+app.config.update(SECRET_KEY=secret.read_text(), MAX_CONTENT_LENGTH=64_000,
+                  SESSION_COOKIE_SAMESITE='Lax', SESSION_COOKIE_HTTPONLY=True,
+                  SESSION_COOKIE_SECURE=os.getenv('REVIEW_SECURE_COOKIE') == '1')
+
+with sqlite3.connect(DATA / 'review.db', timeout=20) as database:
+    database.execute('PRAGMA journal_mode=WAL')
+    database.executescript((ROOT / 'schema.sql').read_text(encoding='utf-8-sig'))
+
+
+def db():
+    if 'db' not in g:
+        g.db = sqlite3.connect(DATA / 'review.db', timeout=20)
+        g.db.row_factory = sqlite3.Row
+        g.db.execute('PRAGMA foreign_keys=ON')
+    return g.db
+
+
+@app.teardown_appcontext
+def close_db(_error):
+    if 'db' in g:
+        g.db.close()
+
+
+def one(sql, *args):
+    return db().execute(sql, args).fetchone()
+
+
+def rows(sql, *args):
+    return db().execute(sql, args).fetchall()
+
+
+def field(name, limit=500):
+    value = request.form.get(name, '').strip()
+    if not value or len(value) > limit:
+        raise ValueError(f'Provide {name} (up to {limit} characters).')
+    return value
+
+
+@app.before_request
+def identify():
+    if request.endpoint in ('static', 'health'):
+        return
+    g.user = one('SELECT id,name FROM users WHERE id=?', session.get('user'))
+    if request.method == 'POST':
+        token = session.get('csrf')
+        if not token or not hmac.compare_digest(token, request.form.get('csrf', '')):
+            abort(400, 'Invalid form token. Reload the page and retry.')
+    session.setdefault('csrf', secrets.token_urlsafe(24))
+    if not g.user and request.endpoint not in ('signin', 'signup'):
+        return redirect(url_for('signin'))
+
+
+@app.get('/health')
+def health():
+    return 'ok'
+
+
+@app.route('/signin', methods=['GET', 'POST'])
+@app.route('/signup', methods=['GET', 'POST'], endpoint='signup')
+def signin():
+    signup = request.endpoint == 'signup'
+    if request.method == 'POST':
+        try:
+            name = field('name', 40)
+            password = request.form.get('password', '')
+            if signup:
+                code = os.getenv('REVIEW_INVITE_CODE', '')
+                if code and not hmac.compare_digest(code, request.form.get('invite', '')):
+                    raise ValueError('The invite code is incorrect.')
+                if not re.fullmatch(r'[A-Za-z0-9._-]{2,40}', name) or not 8 <= len(password) <= 128:
+                    raise ValueError('Use a username with 2–40 letters, digits, dots, dashes or underscores and a password of 8–128 characters.')
+                with db():
+                    db().execute('INSERT INTO users(name,password) VALUES (?,?)',
+                                 (name, generate_password_hash(password)))
+            user = one('SELECT * FROM users WHERE name=?', name)
+            if not user or len(password) > 128 or not check_password_hash(user['password'], password):
+                raise ValueError('Invalid username or password.')
+            session.clear()
+            session['user'] = user['id']
+            return redirect(url_for('home'))
+        except sqlite3.IntegrityError:
+            flash('That username is already in use.')
+        except ValueError as exc:
+            flash(str(exc))
+    return render_template('auth.html', signup=signup, invite=bool(os.getenv('REVIEW_INVITE_CODE')))
+
+
+@app.post('/logout')
+def logout():
+    session.clear()
+    return redirect(url_for('signin'))
+
+
+@app.get('/')
+def home():
+    return render_template('home.html', repos=rows('SELECT * FROM repos ORDER BY name,id'),
+                           reviews=rows('SELECT reviews.*,repos.name repo_name FROM reviews JOIN repos ON repos.id=reviews.repo ORDER BY reviews.id DESC'))
+
+
+def repo_path(repo_id):
+    return DATA / 'repos' / f'{repo_id}.git'
+
+
+@app.post('/repos')
+def add_repo():
+    repo_id = uuid.uuid4().hex
+    target = repo_path(repo_id)
+    try:
+        name = field('name', 100)
+        url = gitrepo.remote_url(field('url', 2048))
+        gitrepo.git('clone', '--bare', '--', url, str(target), timeout=120)
+        with db():
+            db().execute('INSERT INTO repos VALUES (?,?,?,?)', (repo_id, name, url, g.user['id']))
+        flash(f'Cloned {name}. You can create a review now.')
+    except ValueError as exc:
+        shutil.rmtree(target, ignore_errors=True)
+        flash(str(exc))
+    return redirect(url_for('home'))
+
+
+@app.post('/repos/<repo_id>/fetch')
+def fetch_repo(repo_id):
+    repo = one('SELECT * FROM repos WHERE id=?', repo_id)
+    if not repo:
+        abort(404)
+    if repo['owner'] != g.user['id']:
+        abort(403)
+    try:
+        gitrepo.git('fetch', '--tags', 'origin', '+refs/heads/*:refs/heads/*',
+                    repo=repo_path(repo_id), timeout=120)
+        flash('Repository refreshed.')
+    except ValueError as exc:
+        flash(str(exc))
+    return redirect(url_for('home'))
+
+
+def event(review_id, text):
+    db().execute('INSERT INTO events(review,user,text) VALUES (?,?,?)',
+                 (review_id, g.user['id'], text))
+
+
+@app.post('/reviews')
+def create_review():
+    try:
+        repo_id = field('repo')
+        if not one('SELECT id FROM repos WHERE id=?', repo_id):
+            abort(404)
+        title = field('title', 120)
+        repo = repo_path(repo_id)
+        base = gitrepo.commit(repo, field('base'))
+        head = gitrepo.commit(repo, field('head'))
+        gitrepo.require_ahead(repo, base, head)
+        for oid in (base, head):
+            gitrepo.git('update-ref', f'refs/contour/snapshots/{oid}', oid, repo=repo)
+        with db():
+            review_id = db().execute(
+                'INSERT INTO reviews(repo,title,owner) VALUES (?,?,?)',
+                (repo_id, title, g.user['id'])).lastrowid
+            db().executemany('INSERT INTO revisions VALUES (?,?,?)',
+                             [(review_id, 0, base), (review_id, 1, head)])
+            event(review_id, 'created the review')
+        return redirect(url_for('review', review_id=review_id))
+    except ValueError as exc:
+        flash(str(exc))
+        return redirect(url_for('home'))
+
+
+def get_review(review_id):
+    record = one('''SELECT reviews.*,repos.name repo_name, users.name approver
+                    FROM reviews JOIN repos ON repos.id=reviews.repo
+                    LEFT JOIN users ON users.id=approved_by WHERE reviews.id=?''', review_id)
+    if not record:
+        abort(404)
+    revisions = rows('SELECT * FROM revisions WHERE review=? ORDER BY number', review_id)
+    return record, revisions
+
+
+def selected(revisions, params):
+    low = params.get('old', default=0, type=int)
+    high = params.get('new', default=len(revisions)-1, type=int)
+    if not 0 <= low < high < len(revisions):
+        raise ValueError('Select an earlier and a later snapshot.')
+    return low, high, revisions[low]['oid'], revisions[high]['oid']
+
+
+def review_comments(review_id, archived):
+    return rows('''SELECT c.*,u.name,COALESCE(m.read,0) is_read
+                   FROM comments c JOIN users u ON u.id=c.author
+                   LEFT JOIN comment_marks m ON m.comment=c.id AND m.user=?
+                   WHERE c.review=? AND COALESCE(m.archived,0)=? ORDER BY c.id''',
+                g.user['id'], review_id, archived)
+
+
+@app.get('/reviews/<int:review_id>')
+def review(review_id):
+    record, revisions = get_review(review_id)
+    tab = request.args.get('tab', 'files')
+    if tab not in ('files', 'commits', 'activity', 'comments'):
+        abort(404)
+    archived = tab == 'comments' and request.args.get('archive') == '1'
+    current, members = g.user['id'], rows(
+        'SELECT m.*,u.name FROM members m JOIN users u ON u.id=m.user WHERE m.review=? ORDER BY u.name', review_id)
+    member = next((person for person in members if person['user'] == current), None)
+    all_comments = review_comments(review_id, int(archived))
+    path, groups, paths, history, activity = '', [], [], [], []
+    marked, inline = set(), {}
+    full = request.args.get('full') == '1'
+    try:
+        low, high, before, after = selected(revisions, request.args)
+        repo = repo_path(record['repo'])
+        if tab == 'files':
+            paths = gitrepo.files(repo, before, after)
+            visible = [c for c in all_comments if c['revision'] in (low, high)]
+            paths = sorted(set(paths) | {c['path'] for c in visible})
+            path = request.args.get('path', paths[0] if paths else '')
+            if path and path not in paths:
+                abort(404)
+            if path:
+                groups = gitrepo.comparison(repo, before, after, path, full)
+                for comment in visible:
+                    if comment['path'] == path:
+                        inline.setdefault((comment['revision'], comment['line']), []).append(comment)
+            marked = {row['path'] for row in rows(
+                'SELECT path FROM file_marks WHERE review=? AND user=? AND old=? AND new=?',
+                review_id, current, low, high)}
+        elif tab == 'commits':
+            history = gitrepo.commits(repo, before, after)
+        elif tab == 'activity':
+            activity = rows('SELECT e.*,u.name FROM events e JOIN users u ON u.id=e.user WHERE review=? ORDER BY e.id DESC', review_id)
+    except ValueError as exc:
+        flash(str(exc))
+        return redirect(url_for('review', review_id=review_id, tab='activity')) if tab != 'activity' else (str(exc), 400)
+    return render_template('review.html', review=record, revisions=revisions, low=low, high=high,
+                           tab=tab, paths=paths, path=path, groups=groups, full=full, inline=inline,
+                           marked=marked, history=history, activity=activity, members=members,
+                           member=member, comments=all_comments, archived=archived)
+
+
+@app.post('/reviews/<int:review_id>')
+def update_review(review_id):
+    record, revisions = get_review(review_id)
+    action, _, action_value = request.form.get('action', '').partition(':')
+    user = g.user['id']
+    repo = repo_path(record['repo'])
+    try:
+        if action == 'revision':
+            if record['owner'] != user:
+                abort(403)
+            last = revisions[-1]
+            head = gitrepo.commit(repo, field('head'))
+            gitrepo.require_ahead(repo, last['oid'], head)
+            gitrepo.git('update-ref', f'refs/contour/snapshots/{head}', head, repo=repo)
+            with db():
+                db().execute('BEGIN IMMEDIATE')
+                latest = one('SELECT MAX(number) number FROM revisions WHERE review=?', review_id)
+                if latest['number'] != last['number']:
+                    raise ValueError('The review changed. Reload before adding a revision.')
+                number = last['number'] + 1
+                db().execute('INSERT INTO revisions VALUES (?,?,?)', (review_id, number, head))
+                db().execute('UPDATE reviews SET approved_by=NULL WHERE id=?', (review_id,))
+                event(review_id, f'published revision {number}')
+            return redirect(url_for('review', review_id=review_id))
+        if action in ('join', 'leave', 'approve', 'vote'):
+            with db():
+                db().execute('BEGIN IMMEDIATE')
+                member = one('SELECT vote FROM members WHERE review=? AND user=?', review_id, user)
+                changed = True
+                if action == 'join' and not member:
+                    db().execute('INSERT INTO members(review,user) VALUES (?,?)', (review_id, user))
+                    message = 'joined the review'
+                elif action == 'leave' and member:
+                    db().execute('DELETE FROM members WHERE review=? AND user=?', (review_id, user))
+                    message = 'left the review'
+                elif action == 'vote' and member:
+                    vote = request.form.get('vote', type=int)
+                    if vote not in (-1, 0, 1):
+                        abort(400)
+                    db().execute('UPDATE members SET vote=? WHERE review=? AND user=?', (vote, review_id, user))
+                    message = {1:'gave a thumbs up', -1:'gave a thumbs down', 0:'cleared their vote'}[vote]
+                elif action == 'approve' and member:
+                    latest = one('SELECT MAX(number) number FROM revisions WHERE review=?', review_id)
+                    if request.form.get('revision', type=int) != latest['number']:
+                        raise ValueError('A newer revision is available. Reload before approving.')
+                    changed = bool(db().execute('UPDATE reviews SET approved_by=? WHERE id=? AND approved_by IS NULL',
+                                                (user, review_id)).rowcount)
+                    message = f'approved revision {latest["number"]}'
+                elif action in ('vote', 'approve'):
+                    abort(403)
+                else:
+                    changed = False
+                if changed:
+                    event(review_id, message)
+        elif action in ('comment', 'file-read'):
+            low, high, before, after = selected(revisions, request.form)
+            path = field('path', 4000)
+            available = gitrepo.files(repo, before, after)
+            if path not in available and not one(
+                'SELECT id FROM comments WHERE review=? AND path=? AND revision IN (?,?)',
+                review_id, path, low, high):
+                abort(404)
+            with db():
+                if action == 'file-read':
+                    key = (review_id, user, low, high, path)
+                    if request.form.get('value') == '1':
+                        db().execute('INSERT OR IGNORE INTO file_marks VALUES (?,?,?,?,?)', key)
+                    else:
+                        db().execute('DELETE FROM file_marks WHERE review=? AND user=? AND old=? AND new=? AND path=?', key)
+                else:
+                    side = request.form.get('side', type=int)
+                    line = request.form.get('line', type=int)
+                    if side not in (low, high) or (request.form.get('line') and not line):
+                        abort(400)
+                    if line is not None:
+                        column = int(side == high)
+                        groups = gitrepo.comparison(repo, before, after, path, request.form.get('full') == '1')
+                        if not any(pair[column] and pair[column][0] == line for _, lines in groups for pair in lines):
+                            abort(400, 'That line is outside the selected snapshot.')
+                    db().execute('INSERT INTO comments(review,revision,path,line,author,body) VALUES (?,?,?,?,?,?)',
+                                 (review_id, side, path, line, user, field('comment', 12000)))
+                    event(review_id, f'commented on {path}')
+        elif action in ('state', 'read', 'archive'):
+            comment = one('SELECT * FROM comments WHERE id=? AND review=?',
+                          request.form.get('comment_id', type=int), review_id)
+            if not comment:
+                abort(404)
+            value = action_value or request.form.get('value')
+            with db():
+                if action == 'state':
+                    if comment['author'] != user and record['owner'] != user:
+                        abort(403)
+                    if value not in ('open', 'addressed', 'resolved'):
+                        abort(400)
+                    db().execute('UPDATE comments SET state=? WHERE id=?', (value, comment['id']))
+                    event(review_id, f'marked a comment {value}')
+                else:
+                    if value not in ('0', '1'):
+                        abort(400)
+                    column = 'read' if action == 'read' else 'archived'
+                    db().execute(f'''INSERT INTO comment_marks(comment,user,{column}) VALUES (?,?,?)
+                                     ON CONFLICT(comment,user) DO UPDATE SET {column}=excluded.{column}''',
+                                 (comment['id'], user, int(value)))
+        else:
+            abort(400)
+    except ValueError as exc:
+        flash(str(exc))
+    args = {key: request.form[key] for key in ('tab', 'old', 'new', 'path', 'archive', 'full')
+            if request.form.get(key)}
+    return redirect(url_for('review', review_id=review_id, **args))
