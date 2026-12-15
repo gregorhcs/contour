@@ -43,6 +43,9 @@ class Workflow(unittest.TestCase):
             git('branch', 'first')
             path.write_text('third snapshot\n' + context.replace('Context line 20', 'Changed line 20'))
             git('commit', '-am', 'Second change')
+            git('switch', '-c', 'alternate', 'main')
+            git('commit', '--allow-empty', '-m', 'Alternate change')
+            git('switch', 'topic')
             git('clone', '--bare', str(work), str(Path(root) / 'fixture.git'))
             git('--git-dir=' + str(Path(root) / 'fixture.git'), 'update-server-info')
             handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=root)
@@ -94,6 +97,10 @@ class Workflow(unittest.TestCase):
         self.assertEqual(choices[0]['author'], 'Fixture')
         self.assertTrue(choices[0]['branch'])
         self.assertTrue(choices[0]['date'])
+        picker = owner.get(f'/repos/{repo}/commits?base=first').json
+        self.assertEqual(picker['base'], first)
+        self.assertEqual({item['subject'] for item in picker['commits'] if item['ahead_of_base']},
+                         {'Second change'})
         refreshed = patch(reviewer, f'/repos/{repo}/fetch', force='1')
         self.assertIsNone(refreshed['error'])
         self.assertIsInstance(refreshed['checked'], int)

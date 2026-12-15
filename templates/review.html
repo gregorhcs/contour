@@ -74,7 +74,7 @@
 {% if may_publish %}<dialog id="revision-dialog" aria-labelledby="revision-title" data-endpoint="{{ url_for('pick_commits', review_id=review.id) }}" data-fetch-url="{{ url_for('fetch_repo', repo_id=review.repo) }}">
 <form method="post" class="stack">{{ fields() }}{{ hidden('action','revision') }}
 <h2 id="revision-title">Add revision</h2>
-{{ commit_field('head', 'New head commit or ref', 'feature or commit hash', 'inline') }}
+{{ commit_field('head', 'New head commit', 'Commit hash or branch name', true) }}
 {{ commit_browser() }}
 <div class="actions"><button type="button" data-close-revision>Cancel</button><button class="primary" data-publish-revision>Publish revision</button></div>
 </form></dialog>{% endif %}

@@ -1,13 +1,25 @@
-{% macro commit_field(name, label, placeholder, endpoint='') %}
+{% macro commit_field(name, label, placeholder, inline=false) %}
+{% set input_id = ('revision-' if inline else 'commit-') ~ name %}
 <div class="commit-field">
-<label data-manual-commit>{{ label }}<input name="{{ name }}" placeholder="{{ placeholder }}" required></label>
-<div class="selected-commit" data-selected-commit hidden><span>{{ label }}</span><output></output><button type="button" data-edit-commit>Edit ref</button></div>
-{% if not endpoint %}<button type="button" data-pick-commit aria-haspopup="dialog" aria-label="Browse commits for {{ label|lower }}">Browse commits</button>{% endif %}
+<label for="{{ input_id }}">{{ label }}</label>
+<div class="commit-input-row" data-manual-commit>
+ <input id="{{ input_id }}" name="{{ name }}" placeholder="{{ placeholder }}" required>
+ {% if not inline %}<button type="button" data-pick-commit aria-haspopup="dialog" aria-label="Browse commits for {{ label|lower }}">Browse commits</button>{% endif %}
+</div>
+<div class="commit-input-row" data-selected-commit hidden>
+ {% if inline %}<div class="selected-commit">{% else %}<button type="button" class="selected-commit" data-pick-commit aria-haspopup="dialog" aria-label="Change {{ label|lower }} commit">{% endif %}
+ <code data-selected-hash></code><span data-selected-subject></span>
+ {% if not inline %}<span class="commit-chevron" aria-hidden="true">⌄</span></button>{% else %}</div>{% endif %}
+ <button type="button" class="commit-edit" data-edit-commit title="Enter commit manually" aria-label="Enter {{ label|lower }} commit manually">
+  <svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 16-1 5 5-1L20 8l-4-4L4 16zM13 7l4 4"/></svg>
+ </button>
+</div>
 </div>
 {% endmacro %}
 {% macro commit_browser() %}
 <div data-commit-browser>
  <label>Search commits<input type="search" data-commit-search placeholder="Message, SHA, author, or branch" autocomplete="off"></label>
+ <small class="commit-base-guide" data-base-guide hidden></small>
  <div class="commit-remote"><small data-remote-status role="status"></small><button type="button" class="quiet" data-refresh-remote>Refresh remote</button></div>
  <div class="picker-results">
   <ul data-commit-results aria-label="Commit results"></ul>

@@ -28,7 +28,7 @@ Open [Contour](http://localhost:8000), create an account, and choose **Add repos
 
 The container accepts HTTP(S) and explicit `ssh://` URLs. It uses noninteractive Git authentication. For private repositories, supply a read-only Git credential helper or mount a client key and trusted known_hosts in the container user's home at `/home/review/.ssh`. Keep credentials out of URLs. For servers that redirect a repository URL, enter the final clone URL.
 
-1. Choose the cloned repository and use **Browse commits** to pick the base and head. You can also enter a hash or ref directly.
+1. Choose the cloned repository and use **Browse commits** to pick Base and Head. Head commits that descend from Base are highlighted. You can also enter a commit hash or branch name directly.
 2. Open **Files** and use the outline to jump to a file. Choose **All files** in the outline to open unchanged files. Expand a hidden range or use **Show full file** in the header. Click a line on either side, or use **File comment** to comment on the whole file.
 3. Push new commits to your Git server, then choose **Add revision**. The revision picker lists commits that extend the latest revision. Both pickers show local commits immediately and check the remote in the background. **Refresh remote** forces a fresh check.
 4. Sign in as a second user to join, vote and approve the current full review. The previous revision's comments and activity remain available.

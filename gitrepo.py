@@ -42,13 +42,13 @@ def git(*args, repo=None, timeout=30):
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise GitError('Git could not finish. Check repository access and try again.') from exc
     if result.returncode:
-        raise GitError('Git could not complete the request. Check the URL, access, or commit references.')
+        raise GitError('Git could not complete the request. Check the URL, access, or selected commits.')
     return result.stdout
 
 
 def commit(repo, ref):
     if not ref or len(ref) > 240:
-        raise GitError('Enter a commit hash or ref.')
+        raise GitError('Choose a commit or enter its hash.')
     return git('rev-parse', '--verify', '--end-of-options', f'{ref}^{{commit}}',
                repo=repo).decode().strip()
 
@@ -112,6 +112,13 @@ def recent_commits(repo, query, offset, after=None, page_size=25):
             matches.append(dict(oid=oid, author=author, date=date, subject=subject, branch=branch))
     end = offset + page_size
     return matches[offset:end], end if end < len(matches) else None
+
+
+def descendants(repo, base, oids):
+    if not oids:
+        return set()
+    return set(git('rev-list', '--ancestry-path', f'^{base}', *oids, '--', repo=repo)
+               .decode('ascii').splitlines())
 
 
 def comparison(repo, before, after, path, full=False):

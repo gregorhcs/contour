@@ -11,7 +11,7 @@
 {% else %}<option value="">Add a Git repository</option>{% endfor %}</select></label>
 <button type="button" data-open-dialog="add-repo-dialog" aria-haspopup="dialog">Add repository</button></div>
 <label>Title<input name="title" maxlength="120" placeholder="Defaults to the head commit message"></label>
-{% if repos %}{{ commit_field('base', 'Base', 'main') }}{{ commit_field('head', 'Head', 'feature') }}
+{% if repos %}{{ commit_field('base', 'Base', 'Commit hash or branch name') }}{{ commit_field('head', 'Head', 'Commit hash or branch name') }}
 <button class="primary">Create review</button>{% endif %}
 </form></section>
 <div class="reviews-heading"><h1>Reviews</h1><button type="button" class="quiet" data-open-dialog="jira-dialog" aria-haspopup="dialog">Jira settings</button></div>

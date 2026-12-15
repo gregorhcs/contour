@@ -204,6 +204,7 @@ for (const browser of document.querySelectorAll('[data-commit-browser]')) {
     const results = browser.querySelector('[data-commit-results]');
     const status = browser.querySelector('[data-commit-status]');
     const more = browser.querySelector('[data-commit-more]');
+    const baseGuide = browser.querySelector('[data-base-guide]');
     const remoteStatus = browser.querySelector('[data-remote-status]');
     const refreshButton = browser.querySelector('[data-refresh-remote]');
     let field, endpoint, remoteEndpoint, pending, refreshing, timer, offset;
@@ -215,6 +216,9 @@ for (const browser of document.querySelectorAll('[data-commit-browser]')) {
         more.hidden = true;
         status.textContent = 'Loading commits…';
         const url = new URL(endpoint, location.href);
+        const base = !revision && field.querySelector('input').name === 'head'
+            ? field.closest('form').elements.base.value.trim() : null;
+        if (base) url.searchParams.set('base', base);
         url.searchParams.set('q', search.value);
         url.searchParams.set('offset', append ? offset : 0);
         try {
@@ -222,13 +226,28 @@ for (const browser of document.querySelectorAll('[data-commit-browser]')) {
             if (!response.ok || response.redirected) throw new Error();
             const data = await response.json();
             if (controller.signal.aborted) return;
+            if (base !== null) {
+                baseGuide.hidden = false;
+                baseGuide.textContent = data.base ? `Highlighted commits are ahead of Base · ${data.base.slice(0, 8)}`
+                    : base ? 'Base could not be found in the local repository.' : 'Choose Base to highlight commits ahead of it.';
+            }
             if (!append) results.replaceChildren();
             for (const commit of data.commits) {
                 const item = document.createElement('li');
                 const button = document.createElement('button');
                 button.type = 'button';
+                const heading = document.createElement('span');
+                heading.className = 'commit-result-heading';
                 const title = document.createElement('strong');
                 title.textContent = commit.subject || '(No commit message)';
+                heading.append(title);
+                if (commit.ahead_of_base) {
+                    button.classList.add('ahead-of-base');
+                    const indicator = document.createElement('span');
+                    indicator.className = 'commit-ahead-label';
+                    indicator.textContent = 'Ahead of Base';
+                    heading.append(indicator);
+                }
                 const meta = document.createElement('small');
                 const date = new Date(commit.date).toLocaleString(undefined, {
                     dateStyle: 'medium', timeStyle: 'short',
@@ -237,7 +256,7 @@ for (const browser of document.querySelectorAll('[data-commit-browser]')) {
                     commit.oid.slice(0, 10), commit.branch || 'No branch label',
                     commit.author, date,
                 ].join(' · ');
-                button.append(title, meta);
+                button.append(heading, meta);
                 button.addEventListener('click', () => {
                     const selected = field.querySelector('[data-selected-commit]');
                     const manual = field.querySelector('[data-manual-commit]');
@@ -250,11 +269,20 @@ for (const browser of document.querySelectorAll('[data-commit-browser]')) {
                     }
                     manual.hidden = true;
                     selected.hidden = false;
-                    const summary = selected.querySelector('output');
-                    summary.textContent = `${commit.oid.slice(0, 8)} · ${title.textContent}`;
-                    summary.title = `${commit.oid} · ${title.textContent}`;
+                    selected.querySelector('[data-selected-hash]').textContent = commit.oid.slice(0, 8);
+                    const subject = selected.querySelector('[data-selected-subject]');
+                    subject.textContent = title.textContent;
+                    subject.title = `${commit.oid} · ${title.textContent}`;
+                    const summary = selected.querySelector('[data-pick-commit]');
+                    if (summary) {
+                        const label = field.querySelector('label').textContent.toLowerCase();
+                        summary.setAttribute('aria-label', `Change ${label} commit. ${commit.oid.slice(0, 8)} · ${title.textContent}`);
+                    }
                     if (revision) dialog.querySelector('[data-publish-revision]').focus();
-                    else dialog.close();
+                    else {
+                        dialog.close();
+                        summary?.focus();
+                    }
                 });
                 item.append(button);
                 results.append(item);
@@ -299,6 +327,7 @@ for (const browser of document.querySelectorAll('[data-commit-browser]')) {
 
     function openPicker() {
         search.value = '';
+        baseGuide.hidden = true;
         results.replaceChildren();
         dialog.showModal();
         search.focus();
@@ -323,8 +352,7 @@ for (const browser of document.querySelectorAll('[data-commit-browser]')) {
         if (!endpoint) return;
         remoteEndpoint = repository.dataset.fetchUrl;
         field = trigger.closest('.commit-field');
-        dialog.querySelector('h2').textContent =
-            trigger.getAttribute('aria-label').replace('Browse commits', 'Choose commit');
+        dialog.querySelector('h2').textContent = `Choose ${field.querySelector('label').textContent} commit`;
         openPicker();
     });
     more.addEventListener('click', () => fetchCommits(true));

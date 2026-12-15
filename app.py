@@ -351,11 +351,23 @@ def pick_commits(repo_id=None, review_id=None):
         abort(404)
     try:
         offset = max(0, min(request.args.get('offset', 0, type=int), 1000))
+        repo = repo_path(repo_id)
         commits, next_offset = gitrepo.recent_commits(
-            repo_path(repo_id), request.args.get('q', '')[:160], offset, after)
+            repo, request.args.get('q', '')[:160], offset, after)
+        base = None
+        base_input = request.args.get('base', '').strip()
+        if review_id is None and base_input:
+            try:
+                base = gitrepo.commit(repo, base_input)
+            except gitrepo.GitError:
+                pass
+        if base:
+            ahead = gitrepo.descendants(repo, base, [commit['oid'] for commit in commits])
+            for commit in commits:
+                commit['ahead_of_base'] = commit['oid'] in ahead
     except gitrepo.GitError as exc:
         return jsonify(error=str(exc)), 422
-    return jsonify(commits=commits, next_offset=next_offset)
+    return jsonify(commits=commits, next_offset=next_offset, base=base)
 
 
 @app.get('/reviews/<int:review_id>')
