@@ -99,6 +99,10 @@ async function expandGap(button) {
 }
 
 document.addEventListener('click', event => {
+    const dialogTrigger = event.target.closest('[data-open-dialog]');
+    if (dialogTrigger) return document.getElementById(dialogTrigger.dataset.openDialog).showModal();
+    const closeDialog = event.target.closest('[data-close-dialog]');
+    if (closeDialog) return closeDialog.closest('dialog').close();
     const comment = event.target.closest('button[data-compose]');
     if (comment) return openComment(comment);
     const gap = event.target.closest('[data-gap]');
@@ -126,6 +130,14 @@ document.addEventListener('click', event => {
         panel.querySelector('[data-file-toggle]').focus({preventScroll: true});
     }
 });
+
+document.addEventListener('beforetoggle', event => {
+    const menu = event.target;
+    if (!menu.matches('.state-options') || event.newState !== 'open') return;
+    const anchor = menu.previousElementSibling.getBoundingClientRect();
+    menu.style.left = `${Math.max(8, anchor.right - 144)}px`;
+    menu.style.top = `${anchor.bottom + 58 < innerHeight ? anchor.bottom + 4 : anchor.top - 48}px`;
+}, true);
 
 document.addEventListener('submit', async event => {
     const button = event.submitter;
@@ -171,7 +183,7 @@ document.addEventListener('submit', async event => {
             for (const option of menu.querySelectorAll('[data-set-status]')) {
                 option.setAttribute('aria-pressed', String(option === button));
             }
-            menu.open = false;
+            menu.querySelector('[popover]').hidePopover();
             status.focus();
         }
     } catch {
@@ -192,13 +204,14 @@ for (const browser of document.querySelectorAll('[data-commit-browser]')) {
     const results = browser.querySelector('[data-commit-results]');
     const status = browser.querySelector('[data-commit-status]');
     const more = browser.querySelector('[data-commit-more]');
-    let field, endpoint, pending, timer, offset;
+    const remoteStatus = browser.querySelector('[data-remote-status]');
+    const refreshButton = browser.querySelector('[data-refresh-remote]');
+    let field, endpoint, remoteEndpoint, pending, refreshing, timer, offset;
 
     async function fetchCommits(append = false) {
         pending?.abort();
         const controller = new AbortController();
         pending = controller;
-        if (!append) results.replaceChildren();
         more.hidden = true;
         status.textContent = 'Loading commits…';
         const url = new URL(endpoint, location.href);
@@ -209,6 +222,7 @@ for (const browser of document.querySelectorAll('[data-commit-browser]')) {
             if (!response.ok || response.redirected) throw new Error();
             const data = await response.json();
             if (controller.signal.aborted) return;
+            if (!append) results.replaceChildren();
             for (const commit of data.commits) {
                 const item = document.createElement('li');
                 const button = document.createElement('button');
@@ -228,6 +242,12 @@ for (const browser of document.querySelectorAll('[data-commit-browser]')) {
                     const selected = field.querySelector('[data-selected-commit]');
                     const manual = field.querySelector('[data-manual-commit]');
                     manual.querySelector('input').value = commit.oid;
+                    const form = field.closest('form');
+                    const reviewTitle = form.elements.namedItem('title');
+                    if (manual.querySelector('input').name === 'head' && reviewTitle && !reviewTitle.value.trim()) {
+                        reviewTitle.value = commit.subject.slice(0, reviewTitle.maxLength);
+                        reviewTitle.dataset.commitTitle = reviewTitle.value;
+                    }
                     manual.hidden = true;
                     selected.hidden = false;
                     const summary = selected.querySelector('output');
@@ -247,16 +267,49 @@ for (const browser of document.querySelectorAll('[data-commit-browser]')) {
         }
     }
 
+    async function refreshRemote(force = false) {
+        refreshing?.abort();
+        const controller = new AbortController();
+        refreshing = controller;
+        const url = remoteEndpoint;
+        const body = new URLSearchParams({csrf: field.closest('form').elements.csrf.value});
+        if (force) body.set('force', '1');
+        remoteStatus.textContent = 'Checking remote for updates…';
+        refreshButton.disabled = true;
+        try {
+            for (let attempt = 0; attempt < 36 && !controller.signal.aborted; attempt++) {
+                const response = await fetch(url, {method: 'POST', body, signal: controller.signal});
+                if (!response.ok || response.redirected) throw new Error();
+                const data = await response.json();
+                if (!data.pending) {
+                    remoteStatus.textContent = data.error || `Remote checked at ${new Date(data.checked * 1000).toLocaleTimeString()}`;
+                    if (!data.error) fetchCommits();
+                    return;
+                }
+                body.delete('force');
+                await new Promise(resolve => setTimeout(resolve, 900));
+            }
+            if (!controller.signal.aborted) remoteStatus.textContent = 'Remote check is still running. Try Refresh remote.';
+        } catch {
+            if (!controller.signal.aborted) remoteStatus.textContent = 'Remote check failed. Showing locally available commits.';
+        } finally {
+            if (refreshing === controller) refreshButton.disabled = false;
+        }
+    }
+
     function openPicker() {
         search.value = '';
+        results.replaceChildren();
         dialog.showModal();
         search.focus();
         fetchCommits();
+        refreshRemote();
     }
 
     if (revision) {
         field = dialog.querySelector('.commit-field');
         endpoint = dialog.dataset.endpoint;
+        remoteEndpoint = dialog.dataset.fetchUrl;
         document.querySelector('[data-add-revision]').addEventListener('click', openPicker);
         dialog.querySelector('[data-close-revision]').addEventListener('click', () => dialog.close());
         search.addEventListener('keydown', event => {
@@ -265,14 +318,17 @@ for (const browser of document.querySelectorAll('[data-commit-browser]')) {
     } else document.addEventListener('click', event => {
         const trigger = event.target.closest('button[data-pick-commit]');
         if (!trigger) return;
-        endpoint = trigger.form.querySelector('[data-repo-select]').selectedOptions[0]?.dataset.commitUrl;
+        const repository = trigger.form.querySelector('[data-repo-select]').selectedOptions[0];
+        endpoint = repository?.dataset.commitUrl;
         if (!endpoint) return;
+        remoteEndpoint = repository.dataset.fetchUrl;
         field = trigger.closest('.commit-field');
         dialog.querySelector('h2').textContent =
             trigger.getAttribute('aria-label').replace('Browse commits', 'Choose commit');
         openPicker();
     });
     more.addEventListener('click', () => fetchCommits(true));
+    refreshButton.addEventListener('click', () => refreshRemote(true));
     search.addEventListener('input', () => {
         pending?.abort();
         clearTimeout(timer);
@@ -280,9 +336,24 @@ for (const browser of document.querySelectorAll('[data-commit-browser]')) {
     });
     dialog.addEventListener('close', () => {
         pending?.abort();
+        refreshing?.abort();
         clearTimeout(timer);
     });
 }
+
+const repositorySelect = document.querySelector('[data-repo-select]');
+repositorySelect?.addEventListener('change', () => {
+    const form = repositorySelect.form;
+    for (const selection of form.querySelectorAll('[data-selected-commit]:not([hidden])')) {
+        const manual = selection.previousElementSibling;
+        manual.querySelector('input').value = '';
+        manual.hidden = false;
+        selection.hidden = true;
+    }
+    const title = form.elements.namedItem('title');
+    if (title.value === title.dataset.commitTitle) title.value = '';
+    delete title.dataset.commitTitle;
+});
 
 for (const field of document.querySelectorAll('.commit-field')) {
     const edit = field.querySelector('[data-edit-commit]');

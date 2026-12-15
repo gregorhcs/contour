@@ -26,37 +26,37 @@
 {% set label = ('Mark file' if file else 'Mark') ~ (' unread' if read else ' read') %}
 <button name="action" value="{{ 'file-read' if file else ('read:0' if read else 'read:1') }}" data-read="{{ 'file' if file else 'comment' }}" title="{{ label }}" aria-label="{{ label }}" aria-pressed="{{ 'true' if read else 'false' }}" class="black-icon read-toggle"><span data-mark-unread {% if read %}hidden{% endif %}>{{ icon('eye') }}</span><span data-mark-read {% if not read %}hidden{% endif %}>{{ icon('unread') }}</span></button>
 {% endmacro %}
-{% macro status_control(target) %}
+{% macro status_control(target, prefix) %}
 {% set states = {'open':'Not addressed', 'addressed':'Addressed', 'resolved':'Approved', 'none':'No task'} %}
 {% if g.user.id == target.author or g.user.id in owners %}
-<details class="task-menu"><summary class="state {{ target.status }}" title="{{ states[target.status] }}" aria-label="Change status. {{ states[target.status] }}" data-status>{{ icon(target.status) }}</summary><div class="state-options" aria-label="Comment status">
+<div class="task-menu"><button type="button" class="state {{ target.status }}" title="{{ states[target.status] }}" aria-label="Change status. {{ states[target.status] }}" data-status popovertarget="status-{{ prefix }}-{{ target.id }}">{{ icon(target.status) }}</button><div class="state-options" id="status-{{ prefix }}-{{ target.id }}" popover aria-label="Comment status">
 {% for state, label in states.items() %}<button name="action" value="state:{{ state }}" class="state {{ state }}" data-set-status="{{ state }}" title="{{ label }}" aria-label="{{ label }}" aria-pressed="{{ 'true' if state == target.status else 'false' }}">{{ icon(state) }}</button>{% endfor %}
-</div></details>
+</div></div>
 {% else %}<span class="state {{ target.status }}" role="img" title="{{ states[target.status] }}" aria-label="{{ states[target.status] }}">{{ icon(target.status) }}</span>{% endif %}
 {% endmacro %}
 {% macro comment(c) %}
 <article class="comment {{ 'is-read' if c.is_read else '' }}" id="comment-{{ c.id }}" data-comment-item>
 <details {% if not c.is_read %}open{% endif %}>
 <summary><strong>{{ c.name }}</strong><small>{{ timestamp(c.created) }} · {{ 'Base' if c.revision == 0 else 'Rev ' ~ c.revision }}</small></summary>
-<p>{{ c.body }}</p>
+<div class="comment-text">{{ c.body|markdown }}</div>
 {% if tab == 'comments' %}<small>{{ c.path }}{{ ':' ~ c.line if c.line else '' }}</small>
 {% if not archived %}<a class="context" href="{{ url_for('review', review_id=review.id, old=(c.revision-1 if c.revision else 0), new=(c.revision or 1), path=c.path, full=1) }}#comment-{{ c.id }}">View in diff</a>{% endif %}
 {% endif %}
-{% if replies.get(c.id) %}<ol class="replies">{% for reply in replies[c.id] %}
-<li id="reply-{{ reply.id }}" class="reply {{ 'is-read' if reply.is_read else '' }}" data-comment-item>
-<details {% if not reply.is_read %}open{% endif %}><summary><strong>{{ reply.name }}</strong> <small>{{ timestamp(reply.created) }}</small></summary><p>{{ reply.body }}</p></details>
-<form method="post" class="comment-tools">{{ fields() }}{{ hidden('comment_id', c.id) }}{{ hidden('reply_id', reply.id) }}
-{{ read_button(reply.is_read) }}{{ status_control(reply) }}</form>
-</li>
-{% endfor %}</ol>{% endif %}
 </details>
 <form method="post" class="comment-tools">{{ fields() }}{{ hidden('comment_id', c.id) }}
 {% if archived %}<button name="action" value="archive:0" title="Restore comment" class="black-icon">{{ icon('restore') }} Restore</button>
 {% else %}
 <button type="button" class="quiet" data-compose="reply" data-thread="{{ c.id }}">Reply</button>
 <button name="action" value="archive:1" title="Archive comment" aria-label="Archive comment" class="black-icon">{{ icon('archive') }}</button>
-{% endif %}{{ read_button(c.is_read) }}{{ status_control(c) }}</form>
+{% endif %}{{ read_button(c.is_read) }}{{ status_control(c, 'comment') }}</form>
 <div data-composer-slot></div>
+{% if replies.get(c.id) %}<ol class="replies">{% for reply in replies[c.id] %}
+<li id="reply-{{ reply.id }}" class="reply {{ 'is-read' if reply.is_read else '' }}" data-comment-item>
+<details {% if not reply.is_read %}open{% endif %}><summary><strong>{{ reply.name }}</strong> <small>{{ timestamp(reply.created) }}</small></summary><div class="comment-text">{{ reply.body|markdown }}</div></details>
+<form method="post" class="comment-tools">{{ fields() }}{{ hidden('comment_id', c.id) }}{{ hidden('reply_id', reply.id) }}
+{{ read_button(reply.is_read) }}{{ status_control(reply, 'reply') }}</form>
+</li>
+{% endfor %}</ol>{% endif %}
 </article>
 {% endmacro %}
 {% macro add_comment(side) %}

@@ -2,36 +2,42 @@
 {% from "commit_picker.html" import commit_field with context %}
 {% from "review_controls.html" import review_times %}
 {% block content %}
-<div class="home-grid">
-<section>
-{% if repos %}
+<div class="home-content">
 <section class="card panel new-review"><h2>New review</h2>
 <form method="post" action="{{ url_for('create_review') }}" class="new-review-form">
 <input type="hidden" name="csrf" value="{{ session.csrf }}">
-<label>Repository<select name="repo" data-repo-select>{% for repo in repos %}<option value="{{ repo.id }}" data-commit-url="{{ url_for('pick_commits', repo_id=repo.id) }}">{{ repo.name }}</option>{% endfor %}</select></label>
-<label>Title<input name="title" maxlength="120" required></label>
-{{ commit_field('base', 'Base commit or ref', 'main') }}
-{{ commit_field('head', 'Head commit or ref', 'feature') }}
-<button class="primary">Create review</button>
+<div class="repository-field"><label>Repository<select name="repo" data-repo-select required>
+{% for repo in repos %}<option value="{{ repo.id }}" title="{{ repo.url }}" data-commit-url="{{ url_for('pick_commits', repo_id=repo.id) }}" data-fetch-url="{{ url_for('fetch_repo', repo_id=repo.id) }}" {% if repo.id == new_repo %}selected{% endif %}>{{ repo.url|repo_name }}</option>
+{% else %}<option value="">Add a Git repository</option>{% endfor %}</select></label>
+<button type="button" data-open-dialog="add-repo-dialog" aria-haspopup="dialog">Add repository</button></div>
+<label>Title<input name="title" maxlength="120" placeholder="Defaults to the head commit message"></label>
+{% if repos %}{{ commit_field('base', 'Base', 'main') }}{{ commit_field('head', 'Head', 'feature') }}
+<button class="primary">Create review</button>{% endif %}
 </form></section>
-{% endif %}
-<h1>Reviews</h1>
+<div class="reviews-heading"><h1>Reviews</h1><button type="button" class="quiet" data-open-dialog="jira-dialog" aria-haspopup="dialog">Jira settings</button></div>
+<form method="get" class="review-filters card panel" aria-label="Filter reviews">
+<label>Repository<select name="repo"><option value="">All repositories</option>{% for repo in repos %}<option value="{{ repo.id }}" {% if repo.id == selected_repo %}selected{% endif %}>{{ repo.url|repo_name }}</option>{% endfor %}</select></label>
+<label>Requester<select name="requester"><option value="">All requesters</option>{% for user in requesters %}<option value="{{ user.id }}" {% if user.id == selected_requester %}selected{% endif %}>{{ user.name }}</option>{% endfor %}</select></label>
+<label>State<select name="state"><option value="">All states</option>{% for state in ('open','approved') %}<option value="{{ state }}" {% if state == selected_state %}selected{% endif %}>{{ state|capitalize }}</option>{% endfor %}</select></label>
+<button>Filter</button>{% if selected_repo or selected_requester or selected_state %}<a href="{{ url_for('home') }}">Clear</a>{% endif %}
+</form>
 <ul class="review-list card">
-{% for review in reviews %}<li><div><a href="{{ url_for('review', review_id=review.id) }}"><strong>{{ review.title }}</strong><small>{{ review.repo_name }}</small></a>{{ review_times(review) }}</div><span class="badge {{ 'approved' if review.approved_by else '' }}">{{ 'Approved' if review.approved_by else 'Open' }}</span></li>
-{% else %}<li>No reviews yet.</li>{% endfor %}
+{% for review in reviews %}<li class="review-list-item"><div><strong class="review-list-title">{{ review.title|markdown(true) }}</strong><small>{{ review.repo_url|repo_name }} · {{ review.requester }}</small>{{ review_times(review) }}</div><div class="actions"><span class="badge {{ 'approved' if review.approved_by else '' }}">{{ 'Approved' if review.approved_by else 'Open' }}</span><a class="open-review" aria-label="View review {{ review.title }}" href="{{ url_for('review', review_id=review.id) }}">View review</a></div></li>
+{% else %}<li>{{ 'No matching reviews.' if selected_repo or selected_requester or selected_state else 'No reviews yet.' }}</li>{% endfor %}
 </ul>
-</section>
-<aside><section class="card panel"><h2>Repositories</h2>
-<ul class="repo-list">{% for repo in repos %}
-<li><strong>{{ repo.name }}</strong><small>{{ repo.url }}</small>
-{% if repo.owner == g.user.id %}<form method="post" action="{{ url_for('fetch_repo', repo_id=repo.id) }}">
-<input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="quiet">Fetch updates</button></form>{% endif %}</li>
-{% else %}<li>No repositories yet.</li>{% endfor %}</ul>
-<form method="post" action="{{ url_for('add_repo') }}" class="stack">
-<input type="hidden" name="csrf" value="{{ session.csrf }}">
-<label>Name<input name="name" maxlength="100" required></label>
-<label>Git server URL<input name="url" type="url" placeholder="https://git.example.com/team/repo.git" required></label>
-<button class="primary">Clone repository</button>
-</form></section></aside>
 </div>
+<dialog id="add-repo-dialog" aria-labelledby="add-repo-title">
+<form method="post" action="{{ url_for('add_repo') }}" class="stack">
+<h2 id="add-repo-title">Add repository</h2>
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<label>Git server URL<input name="url" type="url" placeholder="https://git.example.com/team/repo.git" required></label>
+<div class="actions"><button type="button" data-close-dialog>Cancel</button><button class="primary">Clone repository</button></div>
+</form></dialog>
+<dialog id="jira-dialog" aria-labelledby="jira-title">
+<form method="post" action="{{ url_for('configure_jira') }}" class="stack">
+<h2 id="jira-title">Workspace Jira settings</h2>
+<input type="hidden" name="csrf" value="{{ session.csrf }}">
+<label>Jira organization URL<input name="jira_url" type="url" maxlength="250" value="{{ jira_url }}" placeholder="https://example.atlassian.net"></label>
+<div class="actions"><button type="button" data-close-dialog>Cancel</button><button class="primary">Save</button></div>
+</form></dialog>
 {% endblock %}

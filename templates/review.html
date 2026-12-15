@@ -5,8 +5,9 @@
 {% macro commit_summary(oid, subject) %}{{ oid[:8] }} · {{ (subject or '(No commit message)')|truncate(72, true) }}{% endmacro %}
 {% block content %}
 <div class="review-header">
-<div><a class="back" href="{{ url_for('home') }}">{{ review.repo_name }} / Reviews</a><h1>{{ review.title }}</h1>{{ review_times(review) }}</div>
+<div><a class="back" href="{{ url_for('home') }}">{{ review.repo_url|repo_name }} / Reviews</a><h1>{{ review.title|markdown(true) }}</h1>{{ review_times(review) }}</div>
 <div class="actions review-header-actions"><span class="badge {{ 'approved' if review.approved_by else '' }}">{{ ('Approved by ' ~ review.approver) if review.approved_by else 'Open' }}</span>
+{% if member and not review.approved_by %}<form method="post">{{ fields() }}<button name="action" value="approve">Approve review</button></form>{% endif %}
 {% if may_publish %}<button type="button" class="primary" data-add-revision aria-haspopup="dialog">Add revision</button>{% endif %}</div>
 </div>
 <nav class="tabs" aria-label="Review sections">{% for item in ('files','commits','activity','comments') %}
@@ -68,10 +69,9 @@
 {% if member %}<button class="{{ kind }}" name="vote" value="{{ 0 if member.vote==vote else vote }}" aria-pressed="{{ 'true' if member.vote==vote else 'false' }}" aria-label="{{ label }} ({{ count }})">{{ icon(kind) }} {{ count }}</button>
 {% else %}<span class="{{ kind }}" role="img" aria-label="{{ label }} ({{ count }})">{{ icon(kind) }} {{ count }}</span>{% endif %}
 {% endfor %}</form>
-{% if member and not review.approved_by and high == revisions[-1].number and low == 0 %}<form method="post" class="approve">{{ fields() }}{{ hidden('revision',high) }}<button class="primary" name="action" value="approve">Approve revision {{ high }}</button></form>{% endif %}
 </section>
 </aside></div>
-{% if may_publish %}<dialog id="revision-dialog" aria-labelledby="revision-title" data-endpoint="{{ url_for('pick_commits', review_id=review.id) }}">
+{% if may_publish %}<dialog id="revision-dialog" aria-labelledby="revision-title" data-endpoint="{{ url_for('pick_commits', review_id=review.id) }}" data-fetch-url="{{ url_for('fetch_repo', repo_id=review.repo) }}">
 <form method="post" class="stack">{{ fields() }}{{ hidden('action','revision') }}
 <h2 id="revision-title">Add revision</h2>
 {{ commit_field('head', 'New head commit or ref', 'feature or commit hash', 'inline') }}

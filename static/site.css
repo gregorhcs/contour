@@ -727,24 +727,30 @@ main {
   margin-inline-start:auto;
 }
 
-.task-menu summary {
+.task-menu [data-status] {
   display:inline-flex;
-  list-style:none;
-  padding:.2rem .35rem;
-  border:1px solid var(--line);
-  border-radius:5px;
-  background:white;
-}
-
-.task-menu summary::-webkit-details-marker {
-  display:none;
 }
 
 .state-options {
-  display:flex;
-  gap:.25rem;
-  flex-wrap:wrap;
-  padding:.3rem 0;
+  position:fixed;
+  inset:auto;
+  width:144px;
+  margin:0;
+  padding:.35rem;
+  border:1px solid var(--line);
+  border-radius:6px;
+  background:white;
+  box-shadow:0 6px 18px #17283a24;
+}
+
+.state-options:popover-open {
+  display:grid;
+  grid-template-columns:repeat(4,1fr);
+  gap:.22rem;
+}
+
+.state-options button {
+  justify-content:center;
 }
 
 .replies {
@@ -756,6 +762,24 @@ main {
 
 .replies li + li {
   margin-top:.55rem;
+}
+
+.comment > details:not([open]) ~ .replies {
+  display:none;
+}
+
+.comment-text {
+  overflow-wrap:anywhere;
+}
+
+.comment-text p {
+  white-space:normal;
+}
+
+.comment-text pre {
+  overflow:auto;
+  background:var(--bg);
+  padding:.5rem;
 }
 
 .reply {
@@ -790,6 +814,66 @@ main {
 
 .new-review-form > button {
   justify-self:start;
+}
+
+.home-content {
+  max-width:1100px;
+  margin:auto;
+}
+
+.repository-field,.reviews-heading,.review-filters,.commit-remote {
+  display:flex;
+  align-items:end;
+  gap:.55rem;
+}
+
+.repository-field label,.review-filters label {
+  flex:1;
+}
+
+.reviews-heading,.commit-remote {
+  justify-content:space-between;
+  align-items:center;
+  margin-bottom:.55rem;
+}
+
+.reviews-heading h1 {
+  margin:0;
+}
+
+.commit-remote {
+  margin:.4rem 0 0;
+}
+
+.review-filters {
+  flex-wrap:wrap;
+  margin-bottom:.55rem;
+}
+
+.review-filters label {
+  min-width:8rem;
+}
+
+.review-list-item {
+  position:relative;
+}
+
+.review-list-title {
+  display:block;
+  overflow-wrap:anywhere;
+}
+
+.review-list-title a {
+  display:inline;
+  position:relative;
+  z-index:1;
+  text-decoration:underline;
+}
+
+.open-review::after {
+  content:'';
+  position:absolute;
+  inset:0;
 }
 
 .composer {

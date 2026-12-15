@@ -4,14 +4,17 @@ import re
 import secrets
 import shutil
 import sqlite3
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 from flask import Flask, abort, flash, g, jsonify, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import gitrepo
+import rich_text
 
 ROOT = Path(__file__).parent
 DATA = Path(os.environ.get('REVIEW_DATA', ROOT / 'data'))
@@ -41,6 +44,8 @@ with sqlite3.connect(DATA / 'review.db', timeout=20) as database:
         database.execute('ALTER TABLE comments ADD COLUMN is_task INTEGER NOT NULL DEFAULT 1 CHECK(is_task IN (0,1))')
     if not any(column[1] == 'state' for column in database.execute('PRAGMA table_info(comment_replies)')):
         database.execute("ALTER TABLE comment_replies ADD COLUMN state TEXT NOT NULL DEFAULT 'none'")
+    if any(column[1] == 'name' for column in database.execute('PRAGMA table_info(repos)')):
+        database.execute('ALTER TABLE repos DROP COLUMN name')
 
 
 @app.template_filter('display_time')
@@ -85,6 +90,23 @@ def one(sql, *args):
 
 def rows(sql, *args):
     return db().execute(sql, args).fetchall()
+
+
+def jira_origin():
+    if 'jira_origin' not in g:
+        setting = one("SELECT value FROM workspace_settings WHERE key='jira_origin'")
+        g.jira_origin = setting['value'] if setting else ''
+    return g.jira_origin
+
+
+@app.template_filter('markdown')
+def markdown(text, inline=False):
+    return rich_text.render(text, jira_origin(), inline)
+
+
+@app.template_filter('repo_name')
+def repo_name(value):
+    return unquote(urlsplit(value).path.rstrip('/').rsplit('/', 1)[-1]).removesuffix('.git') or value
 
 
 def field(name, limit=500):
@@ -151,9 +173,38 @@ def logout():
 
 @app.get('/')
 def home():
-    return render_template('home.html', repos=rows('SELECT * FROM repos ORDER BY name,id'),
-                           reviews=rows(f'''SELECT reviews.*,repos.name repo_name,{REVIEW_TIMES}
-                                            FROM reviews JOIN repos ON repos.id=reviews.repo ORDER BY reviews.id DESC'''))
+    repo = request.args.get('repo', '')
+    requester = request.args.get('requester', type=int)
+    state = request.args.get('state', '')
+    repos = sorted(rows('SELECT id,url FROM repos'), key=lambda r: (repo_name(r['url']).casefold(), r['url']))
+    requesters = rows('SELECT DISTINCT users.id,users.name FROM users JOIN reviews ON reviews.owner=users.id ORDER BY users.name')
+    reviews = rows(f'''SELECT reviews.*,repos.url repo_url,users.name requester,{REVIEW_TIMES}
+                       FROM reviews JOIN repos ON repos.id=reviews.repo
+                       JOIN users ON users.id=reviews.owner
+                       WHERE (?='' OR reviews.repo=?) AND (? IS NULL OR reviews.owner=?)
+                         AND (? NOT IN ('open','approved') OR (reviews.approved_by IS NOT NULL)=(?='approved'))
+                       ORDER BY reviews.id DESC''', repo, repo, requester, requester, state, state)
+    return render_template('home.html', repos=repos, reviews=reviews, requesters=requesters,
+                           selected_repo=repo, selected_requester=requester, selected_state=state,
+                           new_repo=request.args.get('new_repo', ''), jira_url=jira_origin())
+
+
+@app.post('/settings/jira')
+def configure_jira():
+    url = request.form.get('jira_url', '').strip().rstrip('/')
+    try:
+        if url:
+            parts = urlsplit(url)
+            if (len(url) > 250 or re.search(r'[\s\x00-\x1f\\]', url) or parts.scheme != 'https'
+                    or not parts.hostname or parts.path or parts.query or parts.fragment or parts.username is not None):
+                raise ValueError()
+            _ = parts.port
+        with db():
+            db().execute("INSERT INTO workspace_settings VALUES ('jira_origin',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (url,))
+        flash('Jira URL saved.' if url else 'Jira links turned off.')
+    except ValueError:
+        flash('Enter a Jira HTTPS origin such as https://example.atlassian.net.')
+    return redirect(url_for('home'))
 
 
 def repo_path(repo_id):
@@ -165,12 +216,21 @@ def add_repo():
     repo_id = uuid.uuid4().hex
     target = repo_path(repo_id)
     try:
-        name = field('name', 100)
         url = gitrepo.remote_url(field('url', 2048))
+        existing = one('SELECT id FROM repos WHERE url=?', url)
+        if existing:
+            return redirect(url_for('home', new_repo=existing['id']))
         gitrepo.git('clone', '--bare', '--', url, str(target), timeout=120)
         with db():
-            db().execute('INSERT INTO repos VALUES (?,?,?,?)', (repo_id, name, url, g.user['id']))
-        flash(f'Cloned {name}. You can create a review now.')
+            db().execute('BEGIN IMMEDIATE')
+            existing = one('SELECT id FROM repos WHERE url=?', url)
+            if not existing:
+                db().execute('INSERT INTO repos(id,url,owner) VALUES (?,?,?)', (repo_id, url, g.user['id']))
+        if existing:
+            shutil.rmtree(target, ignore_errors=True)
+            return redirect(url_for('home', new_repo=existing['id']))
+        flash(f'Cloned {repo_name(url)}. You can create a review now.')
+        return redirect(url_for('home', new_repo=repo_id))
     except ValueError as exc:
         shutil.rmtree(target, ignore_errors=True)
         flash(str(exc))
@@ -179,18 +239,30 @@ def add_repo():
 
 @app.post('/repos/<repo_id>/fetch')
 def fetch_repo(repo_id):
-    repo = one('SELECT * FROM repos WHERE id=?', repo_id)
-    if not repo:
+    if not one('SELECT id FROM repos WHERE id=?', repo_id):
         abort(404)
-    if repo['owner'] != g.user['id']:
-        abort(403)
+    now = int(time.time())
+    force = request.form.get('force') == '1'
+    with db():
+        db().execute('BEGIN IMMEDIATE')
+        cached = one('SELECT * FROM repo_refresh WHERE repo=?', repo_id)
+        if cached and cached['started'] and now - cached['started'] < 45:
+            return jsonify(pending=True), 202
+        if cached and not force and cached['checked'] and now - cached['checked'] < 30:
+            return jsonify(checked=cached['checked'], error=cached['error'])
+        db().execute('''INSERT INTO repo_refresh(repo,started) VALUES (?,?)
+                        ON CONFLICT(repo) DO UPDATE SET started=excluded.started''', (repo_id, now))
+    error = None
     try:
-        gitrepo.git('fetch', '--tags', 'origin', '+refs/heads/*:refs/heads/*',
-                    repo=repo_path(repo_id), timeout=120)
-        flash('Repository refreshed.')
-    except ValueError as exc:
-        flash(str(exc))
-    return redirect(url_for('home'))
+        gitrepo.git('fetch', '--atomic', '--prune', '--tags', 'origin', '+refs/heads/*:refs/heads/*',
+                    repo=repo_path(repo_id), timeout=25)
+    except gitrepo.GitError:
+        error = 'Could not refresh the remote. Showing locally available commits.'
+    checked = int(time.time())
+    with db():
+        db().execute('UPDATE repo_refresh SET started=NULL,checked=?,error=? WHERE repo=? AND started=?',
+                     (checked, error, repo_id, now))
+    return jsonify(checked=checked, error=error)
 
 
 def event(review_id, text):
@@ -204,10 +276,14 @@ def create_review():
         repo_id = field('repo')
         if not one('SELECT id FROM repos WHERE id=?', repo_id):
             abort(404)
-        title = field('title', 120)
         repo = repo_path(repo_id)
         base = gitrepo.commit(repo, field('base'))
         head = gitrepo.commit(repo, field('head'))
+        title = request.form.get('title', '').strip()
+        if len(title) > 120:
+            raise ValueError('Keep the title to 120 characters.')
+        if not title:
+            title = gitrepo.subjects(repo, [head]).get(head, '')[:120].strip() or f'Review {head[:8]}'
         gitrepo.require_ahead(repo, base, head)
         for oid in (base, head):
             gitrepo.git('update-ref', f'refs/contour/snapshots/{oid}', oid, repo=repo)
@@ -225,7 +301,7 @@ def create_review():
 
 
 def get_review(review_id):
-    record = one(f'''SELECT reviews.*,repos.name repo_name, users.name approver,{REVIEW_TIMES}
+    record = one(f'''SELECT reviews.*,repos.url repo_url, users.name approver,{REVIEW_TIMES}
                     FROM reviews JOIN repos ON repos.id=reviews.repo
                     LEFT JOIN users ON users.id=approved_by WHERE reviews.id=?''', review_id)
     if not record:
@@ -390,7 +466,6 @@ def update_review(review_id):
                 number = last['number'] + 1
                 db().execute('INSERT INTO revisions VALUES (?,?,?)', (review_id, number, head))
                 db().execute('INSERT OR IGNORE INTO review_owners(review,user) VALUES (?,?)', (review_id, user))
-                db().execute('UPDATE reviews SET approved_by=NULL WHERE id=?', (review_id,))
                 event(review_id, f'published revision {number}')
             return redirect(url_for('review', review_id=review_id))
         if action in ('join', 'leave', 'approve', 'vote'):
@@ -411,12 +486,9 @@ def update_review(review_id):
                     db().execute('UPDATE members SET vote=? WHERE review=? AND user=?', (vote, review_id, user))
                     message = {1:'gave a thumbs up', -1:'gave a thumbs down', 0:'cleared their vote'}[vote]
                 elif action == 'approve' and member:
-                    latest = one('SELECT MAX(number) number FROM revisions WHERE review=?', review_id)
-                    if request.form.get('revision', type=int) != latest['number']:
-                        raise ValueError('A newer revision is available. Reload before approving.')
                     changed = bool(db().execute('UPDATE reviews SET approved_by=? WHERE id=? AND approved_by IS NULL',
                                                 (user, review_id)).rowcount)
-                    message = f'approved revision {latest["number"]}'
+                    message = 'approved the review'
                 elif action in ('vote', 'approve'):
                     abort(403)
                 else:
