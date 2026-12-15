@@ -1,11 +1,13 @@
 {% extends "base.html" %}
 {% block title %}{{ review.title }}{% endblock %}
 {% from "review_controls.html" import hidden, fields, comment with context %}
-{% from "commit_picker.html" import commit_field with context %}
+{% from "commit_picker.html" import commit_field, commit_browser with context %}
+{% macro commit_summary(oid, subject) %}{{ oid[:8] }} · {{ (subject or '(No commit message)')|truncate(72, true) }}{% endmacro %}
 {% block content %}
 <div class="review-header">
 <div><a class="back" href="{{ url_for('home') }}">{{ review.repo_name }} / Reviews</a><h1>{{ review.title }}</h1></div>
-<span class="badge {{ 'approved' if review.approved_by else '' }}">{{ ('Approved by ' ~ review.approver) if review.approved_by else 'Open' }}</span>
+<div class="actions review-header-actions"><span class="badge {{ 'approved' if review.approved_by else '' }}">{{ ('Approved by ' ~ review.approver) if review.approved_by else 'Open' }}</span>
+{% if may_publish %}<button type="button" class="primary" data-add-revision aria-haspopup="dialog">Add revision</button>{% endif %}</div>
 </div>
 <nav class="tabs" aria-label="Review sections">{% for item in ('files','commits','activity','comments') %}
 <a href="{{ url_for('review',review_id=review.id,tab=item,old=low,new=high) }}" {% if tab==item %}aria-current="page"{% endif %}>{{ item|capitalize }}</a>
@@ -14,9 +16,9 @@
 {% if tab in ('files','commits') %}
 <form method="get" class="compare card">
 {{ hidden('tab',tab) }}
-<label>From<select name="old">{% for r in revisions[:-1] %}<option value="{{ r.number }}" {% if r.number==low %}selected{% endif %}>{{ 'Base' if not r.number else 'Revision ' ~ r.number }} · {{ r.oid[:8] }}</option>{% endfor %}</select></label>
+<label>From<select name="old">{% for r in revisions[:-1] %}<option value="{{ r.number }}" {% if r.number==low %}selected{% endif %}>{{ 'Base' if not r.number else 'Revision ' ~ r.number }} · {{ commit_summary(r.oid, subjects.get(r.oid)) }}</option>{% endfor %}</select></label>
 <span aria-hidden="true">→</span>
-<label>To<select name="new">{% for r in revisions[1:] %}<option value="{{ r.number }}" {% if r.number==high %}selected{% endif %}>Revision {{ r.number }} · {{ r.oid[:8] }}</option>{% endfor %}</select></label>
+<label>To<select name="new">{% for r in revisions[1:] %}<option value="{{ r.number }}" {% if r.number==high %}selected{% endif %}>Revision {{ r.number }} · {{ commit_summary(r.oid, subjects.get(r.oid)) }}</option>{% endfor %}</select></label>
 <button class="primary">Compare</button>
 </form>
 {% endif %}
@@ -45,15 +47,8 @@
 </details>
 {% else %}<p class="card panel">No changed files.</p>{% endfor %}
 </div>
-<dialog id="comment-dialog" aria-labelledby="comment-title"><form method="post" class="stack">{{ fields() }}
-<h2 id="comment-title">Add comment</h2>{{ hidden('action','comment') }}
-<input type="hidden" name="side"><input type="hidden" name="line">
-{% if not full %}<input type="hidden" name="full" value="0">{% endif %}
-<label>Comment<textarea name="comment" rows="4" maxlength="12000" required></textarea></label>
-<div class="actions"><button type="button" data-close>Cancel</button><button class="primary">Post comment</button></div>
-</form></dialog>
 {% elif tab == 'commits' %}
-<ul class="review-list card">{% for oid,author,subject in history %}<li><code title="{{ oid }}">{{ oid[:12] }}</code><strong>{{ subject }}</strong><small>{{ author }}</small></li>{% else %}<li>No commits in this range.</li>{% endfor %}</ul>
+<ul class="review-list card">{% for oid,author,subject in history %}<li><strong title="{{ oid }} · {{ subject }}">{{ commit_summary(oid, subject) }}</strong><small>{{ author }}</small></li>{% else %}<li>No commits in this range.</li>{% endfor %}</ul>
 {% elif tab == 'activity' %}
 <ul class="review-list card">{% for entry in activity %}<li><span><strong>{{ entry.name }}</strong> {{ entry.text }}</span><small>{{ entry.created }} UTC</small></li>{% endfor %}</ul>
 {% else %}
@@ -61,17 +56,33 @@
 <div class="thread-list">{% for c in comments %}{{ comment(c) }}{% else %}<p class="card panel">{{ 'No archived comments.' if archived else 'No comments yet.' }}</p>{% endfor %}</div>
 {% endif %}
 </div>
-<aside class="card panel reviewers"><h2>Reviewers <small>{{ members|length }}</small></h2>
-<form method="post" class="actions">{{ fields() }}<button name="action" value="{{ 'leave' if member else 'join' }}">{{ 'Leave' if member else 'Join review' }}</button></form>
-<p class="votes"><span title="Thumbs up">👍 {{ members|selectattr('vote','equalto',1)|list|length }}</span><span title="Thumbs down">👎 {{ members|selectattr('vote','equalto',-1)|list|length }}</span></p>
-{% if member %}<form method="post" class="actions">{{ fields() }}{{ hidden('action','vote') }}
-<button name="vote" value="{{ 0 if member.vote==1 else 1 }}" aria-pressed="{{ 'true' if member.vote==1 else 'false' }}" aria-label="Thumbs up">👍</button>
-<button name="vote" value="{{ 0 if member.vote==-1 else -1 }}" aria-pressed="{{ 'true' if member.vote==-1 else 'false' }}" aria-label="Thumbs down">👎</button></form>
-{% if not review.approved_by and high == revisions[-1].number and low == 0 %}<form method="post" class="approve">{{ fields() }}{{ hidden('revision',high) }}<button class="primary" name="action" value="approve">Approve revision {{ high }}</button></form>{% endif %}{% endif %}
-<ul class="members">{% for person in members %}<li><span class="avatar">{{ person.name[0]|upper }}</span>{{ person.name }}{% if person.vote %}<span>{{ '👍' if person.vote == 1 else '👎' }}</span>{% endif %}</li>{% endfor %}</ul>
-{% if review.owner == g.user.id %}<details class="revision-add"><summary>Add revision</summary><form method="post" class="stack">{{ fields() }}
-{{ commit_field('head', 'New head commit or ref', 'feature or commit hash',
-                url_for('pick_commits', review_id=review.id)) }}<button name="action" value="revision">Publish revision</button>
-</form></details>{% endif %}
+<aside class="card panel reviewers">
+<section><h2>Owners</h2><ul class="members">{% for name in owners.values() %}<li><span class="avatar" aria-hidden="true">{{ name[0]|upper }}</span>{{ name }}</li>{% endfor %}</ul></section>
+<section><div class="reviewer-heading"><h2>Reviewers <small>{{ members|length }}</small></h2>
+<form method="post">{{ fields() }}<button class="quiet" name="action" value="{{ 'leave' if member else 'join' }}">{{ 'Leave review' if member else 'Join review' }}</button></form></div>
+<ul class="members">{% for person in members %}<li><span class="avatar" aria-hidden="true">{{ person.name[0]|upper }}</span>{{ person.name }}{% if person.vote %}<span class="member-vote" role="img" aria-label="{{ 'Thumbs up' if person.vote == 1 else 'Thumbs down' }}">{{ '👍' if person.vote == 1 else '👎' }}</span>{% endif %}</li>{% endfor %}</ul></section>
+<section class="review-decision" aria-label="Review decision">
+<form method="post" class="actions votes" aria-label="Review votes">{{ fields() }}{{ hidden('action','vote') }}
+{% for vote, icon, label in ((1,'👍','Thumbs up'), (-1,'👎','Thumbs down')) %}
+{% set count = members|selectattr('vote','equalto',vote)|list|length %}
+{% if member %}<button name="vote" value="{{ 0 if member.vote==vote else vote }}" aria-pressed="{{ 'true' if member.vote==vote else 'false' }}" aria-label="{{ label }} ({{ count }})">{{ icon }} {{ count }}</button>
+{% else %}<span aria-label="{{ label }} ({{ count }})">{{ icon }} {{ count }}</span>{% endif %}
+{% endfor %}</form>
+{% if member and not review.approved_by and high == revisions[-1].number and low == 0 %}<form method="post" class="approve">{{ fields() }}{{ hidden('revision',high) }}<button class="primary" name="action" value="approve">Approve revision {{ high }}</button></form>{% endif %}
+</section>
 </aside></div>
+{% if may_publish %}<dialog id="revision-dialog" aria-labelledby="revision-title" data-endpoint="{{ url_for('pick_commits', review_id=review.id) }}">
+<form method="post" class="stack">{{ fields() }}{{ hidden('action','revision') }}
+<h2 id="revision-title">Add revision</h2>
+{{ commit_field('head', 'New head commit or ref', 'feature or commit hash', 'inline') }}
+{{ commit_browser() }}
+<div class="actions"><button type="button" data-close-revision>Cancel</button><button class="primary" data-publish-revision>Publish revision</button></div>
+</form></dialog>{% endif %}
+<template id="comment-composer"><form method="post" class="stack composer">{{ fields() }}
+{% if not full %}{{ hidden('full','0') }}{% endif %}
+{{ hidden('action','') }}{{ hidden('side','') }}{{ hidden('line','') }}{{ hidden('comment_id','') }}
+<label><span data-composer-label>Comment</span><textarea name="comment" rows="3" maxlength="12000" required></textarea></label>
+<div class="actions"><label data-compose-kind>Type <select name="kind"><option value="comment">Comment</option><option value="task">Task</option></select></label>
+<button type="button" data-cancel-compose>Cancel</button><button class="primary" data-post-compose>Post comment</button></div>
+</form></template>
 {% endblock %}

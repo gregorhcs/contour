@@ -81,6 +81,12 @@ def commits(repo, before, after):
     return list(zip(raw[::3], raw[1::3], raw[2::3]))
 
 
+def subjects(repo, oids):
+    raw = git('show', '--no-patch', '-z', '--format=%H%x00%s', *oids, '--',
+              repo=repo).decode('utf-8', 'replace').split('\0')
+    return dict(zip(raw[::2], raw[1::2]))
+
+
 def recent_commits(repo, query, offset, after=None, page_size=25):
     """Search recent branch history and name a branch for each result."""
     refs = ['--branches']

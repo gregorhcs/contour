@@ -6,16 +6,16 @@
 </div>
 <div class="diff-sides">
 {% for side in (low,high) %}<div><strong>{{ 'Base' if not side else 'Revision ' ~ side }}</strong>{% if side in file_sides %}{{ add_comment(side) }}{% endif %}
-{% for c in inline.get((side,none),[]) %}{{ comment(c) }}{% endfor %}</div>{% endfor %}
+{% for c in inline.get((side,none),[]) %}{{ comment(c) }}{% endfor %}<div data-composer-slot></div></div>{% endfor %}
 </div>
 {% for heading, lines in groups %}<div class="hunk">{{ heading }}</div>
 {% for pair in lines %}<div class="diff-row">
 {% for entry in pair %}{% set side = low if loop.first else high %}
 <div class="diff-cell {{ entry[2] if entry else 'empty' }}">
-{% if entry %}<button type="button" class="line" data-comment data-side="{{ side }}" data-line="{{ entry[0] }}"
+{% if entry %}<button type="button" class="line" data-compose="comment" data-side="{{ side }}" data-line="{{ entry[0] }}"
 aria-label="Comment on {{ 'base' if side == 0 else 'revision ' ~ side }}, line {{ entry[0] }}">
 <span class="line-no">{{ entry[0] }}</span><span class="line-add" aria-hidden="true">+</span><code>{{ entry[1] }}</code></button>
 {% for c in inline.get((side,entry[0]),[]) %}{{ comment(c) }}{% endfor %}
-{% endif %}</div>
+<div data-composer-slot></div>{% endif %}</div>
 {% endfor %}</div>{% endfor %}
 {% else %}<p class="panel">No textual changes in this comparison.</p>{% endfor %}

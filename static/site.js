@@ -1,18 +1,38 @@
-const commentDialog = document.querySelector('#comment-dialog');
-
 function openComment(button) {
+    const reply = button.dataset.compose === 'reply';
+    const thread = button.closest('.comment');
+    const scope = reply ? thread : button.parentElement;
+    const slot = scope.querySelector(':scope > [data-composer-slot]');
+    const existing = slot.querySelector('textarea');
+    if (existing) {
+        existing.focus();
+        return;
+    }
     const file = button.closest('[data-file]');
     const {side, line = ''} = button.dataset;
-    const form = commentDialog.querySelector('form');
-    form.elements.path.value = file.dataset.file;
-    form.elements.full.value = file.dataset.full || '0';
-    form.elements.side.value = side;
+    const form = document.querySelector('#comment-composer').content.firstElementChild.cloneNode(true);
+    if (file) {
+        form.elements.path.value = file.dataset.file;
+        form.elements.full.value = file.dataset.full || '0';
+    }
+    form.elements.action.value = reply ? 'reply' : 'comment';
+    form.elements.comment_id.value = button.dataset.thread || '';
+    form.elements.side.value = side || '';
     form.elements.line.value = line;
-    form.elements.comment.value = '';
-    const snapshot = side === '0' ? 'Base' : 'Revision ' + side;
-    commentDialog.querySelector('h2').textContent =
-        (line ? 'Comment on line ' + line : 'Add file comment') + ' · ' + snapshot;
-    commentDialog.showModal();
+    const label = form.querySelector('[data-composer-label]');
+    if (reply) {
+        label.textContent = 'Reply';
+        form.querySelector('[data-compose-kind]').remove();
+        form.querySelector('[data-post-compose]').textContent = 'Post reply';
+        thread.querySelector(':scope > details').open = true;
+    } else {
+        label.textContent = line ? 'Comment on line ' + line : 'File comment';
+    }
+    form.querySelector('[data-cancel-compose]').addEventListener('click', () => {
+        form.remove();
+        button.focus();
+    });
+    slot.append(form);
     form.elements.comment.focus();
 }
 
@@ -54,11 +74,9 @@ document.addEventListener('toggle', event => {
 }, true);
 
 document.addEventListener('click', event => {
-    const comment = event.target.closest('button[data-comment]');
+    const comment = event.target.closest('button[data-compose]');
     if (comment) {
         openComment(comment);
-    } else if (event.target.closest('button[data-close]')) {
-        commentDialog.close();
     } else {
         const context = event.target.closest('a[data-file-context]');
         if (context && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
@@ -68,13 +86,14 @@ document.addEventListener('click', event => {
     }
 });
 
-const picker = document.querySelector('#commit-picker');
-if (picker) {
-    const search = picker.querySelector('[data-commit-search]');
-    const results = picker.querySelector('[data-commit-results]');
-    const status = picker.querySelector('[data-commit-status]');
-    const more = picker.querySelector('[data-commit-more]');
-    let input, endpoint, pending, timer, offset;
+for (const browser of document.querySelectorAll('[data-commit-browser]')) {
+    const dialog = browser.closest('dialog');
+    const revision = dialog.id === 'revision-dialog';
+    const search = browser.querySelector('[data-commit-search]');
+    const results = browser.querySelector('[data-commit-results]');
+    const status = browser.querySelector('[data-commit-status]');
+    const more = browser.querySelector('[data-commit-more]');
+    let field, endpoint, pending, timer, offset;
 
     async function fetchCommits(append = false) {
         pending?.abort();
@@ -107,8 +126,16 @@ if (picker) {
                 ].join(' · ');
                 button.append(title, meta);
                 button.addEventListener('click', () => {
-                    input.value = commit.oid;
-                    picker.close();
+                    const selected = field.querySelector('[data-selected-commit]');
+                    const manual = field.querySelector('[data-manual-commit]');
+                    manual.querySelector('input').value = commit.oid;
+                    manual.hidden = true;
+                    selected.hidden = false;
+                    const summary = selected.querySelector('output');
+                    summary.textContent = `${commit.oid.slice(0, 8)} · ${title.textContent}`;
+                    summary.title = `${commit.oid} · ${title.textContent}`;
+                    if (revision) dialog.querySelector('[data-publish-revision]').focus();
+                    else dialog.close();
                 });
                 item.append(button);
                 results.append(item);
@@ -121,19 +148,30 @@ if (picker) {
         }
     }
 
-    document.addEventListener('click', event => {
-        const trigger = event.target.closest('button[data-pick-commit]');
-        if (!trigger) return;
-        endpoint = trigger.dataset.pickCommit ||
-            trigger.form.querySelector('[data-repo-select]').selectedOptions[0]?.dataset.commitUrl;
-        if (!endpoint) return;
-        input = trigger.closest('.commit-field').querySelector('input');
-        picker.querySelector('h2').textContent =
-            trigger.getAttribute('aria-label').replace('Browse commits', 'Choose commit');
+    function openPicker() {
         search.value = '';
-        picker.showModal();
+        dialog.showModal();
         search.focus();
         fetchCommits();
+    }
+
+    if (revision) {
+        field = dialog.querySelector('.commit-field');
+        endpoint = dialog.dataset.endpoint;
+        document.querySelector('[data-add-revision]').addEventListener('click', openPicker);
+        dialog.querySelector('[data-close-revision]').addEventListener('click', () => dialog.close());
+        search.addEventListener('keydown', event => {
+            if (event.key === 'Enter') event.preventDefault();
+        });
+    } else document.addEventListener('click', event => {
+        const trigger = event.target.closest('button[data-pick-commit]');
+        if (!trigger) return;
+        endpoint = trigger.form.querySelector('[data-repo-select]').selectedOptions[0]?.dataset.commitUrl;
+        if (!endpoint) return;
+        field = trigger.closest('.commit-field');
+        dialog.querySelector('h2').textContent =
+            trigger.getAttribute('aria-label').replace('Browse commits', 'Choose commit');
+        openPicker();
     });
     more.addEventListener('click', () => fetchCommits(true));
     search.addEventListener('input', () => {
@@ -141,8 +179,20 @@ if (picker) {
         clearTimeout(timer);
         timer = setTimeout(fetchCommits, 180);
     });
-    picker.addEventListener('close', () => {
+    dialog.addEventListener('close', () => {
         pending?.abort();
         clearTimeout(timer);
+    });
+}
+
+for (const field of document.querySelectorAll('.commit-field')) {
+    const edit = field.querySelector('[data-edit-commit]');
+    edit.addEventListener('click', () => {
+        edit.parentElement.hidden = true;
+        const manual = field.querySelector('[data-manual-commit]');
+        manual.hidden = false;
+        const input = manual.querySelector('input');
+        input.focus();
+        input.select();
     });
 }

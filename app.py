@@ -5,6 +5,7 @@ import secrets
 import shutil
 import sqlite3
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 from flask import Flask, abort, flash, g, jsonify, redirect, render_template, request, session, url_for
@@ -35,6 +36,16 @@ app.config.update(SECRET_KEY=secret.read_text(), MAX_CONTENT_LENGTH=64_000,
 with sqlite3.connect(DATA / 'review.db', timeout=20) as database:
     database.execute('PRAGMA journal_mode=WAL')
     database.executescript((ROOT / 'schema.sql').read_text(encoding='utf-8-sig'))
+    database.execute('BEGIN IMMEDIATE')
+    if not any(column[1] == 'is_task' for column in database.execute('PRAGMA table_info(comments)')):
+        database.execute('ALTER TABLE comments ADD COLUMN is_task INTEGER NOT NULL DEFAULT 1 CHECK(is_task IN (0,1))')
+
+
+@app.template_filter('display_time')
+def display_time(value):
+    if not value:
+        return ''
+    return datetime.fromisoformat(value).strftime('%d %b %Y, %H:%M UTC')
 
 
 def db():
@@ -221,13 +232,24 @@ def review_comments(review_id, archived):
                 g.user['id'], review_id, archived)
 
 
+def review_owners(record):
+    return {user['id']: user['name'] for user in rows('''SELECT id,name FROM users
+        WHERE id=? OR id IN (SELECT user FROM review_owners WHERE review=?) ORDER BY name''',
+        record['owner'], record['id'])}
+
+
+def can_publish(record, owners):
+    return g.user['id'] in owners or one('SELECT 1 FROM members WHERE review=? AND user=?',
+                                        record['id'], g.user['id']) is not None
+
+
 @app.get('/repos/<repo_id>/commits')
 @app.get('/reviews/<int:review_id>/revision-commits')
 def pick_commits(repo_id=None, review_id=None):
     after = None
     if review_id is not None:
         record, revisions = get_review(review_id)
-        if record['owner'] != g.user['id']:
+        if not can_publish(record, review_owners(record)):
             abort(403)
         repo_id, after = record['repo'], revisions[-1]['oid']
     elif not one('SELECT id FROM repos WHERE id=?', repo_id):
@@ -252,6 +274,11 @@ def review(review_id):
         'SELECT m.*,u.name FROM members m JOIN users u ON u.id=m.user WHERE m.review=? ORDER BY u.name', review_id)
     member = next((person for person in members if person['user'] == current), None)
     all_comments = review_comments(review_id, int(archived))
+    owners = review_owners(record)
+    replies = {}
+    for reply in rows('''SELECT r.*,u.name FROM comment_replies r JOIN users u ON u.id=r.author
+                         JOIN comments c ON c.id=r.comment WHERE c.review=? ORDER BY r.id''', review_id):
+        replies.setdefault(reply['comment'], []).append(reply)
     path, groups, paths, history, activity = '', [], [], [], []
     marked, inline = set(), {}
     file_query = request.args.get('file_query', '').strip()[:300]
@@ -291,6 +318,8 @@ def review(review_id):
             history = gitrepo.commits(repo, before, after)
         elif tab == 'activity':
             activity = rows('SELECT e.*,u.name FROM events e JOIN users u ON u.id=e.user WHERE review=? ORDER BY e.id DESC', review_id)
+        subjects = (gitrepo.subjects(repo, [r['oid'] for r in revisions])
+                    if not fragment and tab in ('files', 'commits') else {})
     except ValueError as exc:
         if fragment:
             return str(exc), 422
@@ -301,7 +330,8 @@ def review(review_id):
                            tab=tab, paths=paths, path=path, groups=groups, full=full, inline=inline,
                            file_query=file_query, matches=matches, file_sides=file_sides, file_changed=file_changed,
                            marked=marked, history=history, activity=activity, members=members,
-                           member=member, comments=all_comments, archived=archived)
+                           member=member, comments=all_comments, archived=archived, replies=replies,
+                           owners=owners, may_publish=current in owners or member is not None, subjects=subjects)
 
 
 @app.post('/reviews/<int:review_id>')
@@ -313,7 +343,7 @@ def update_review(review_id):
     anchor = None
     try:
         if action == 'revision':
-            if record['owner'] != user:
+            if not can_publish(record, review_owners(record)):
                 abort(403)
             last = revisions[-1]
             head = gitrepo.commit(repo, field('head'))
@@ -321,11 +351,14 @@ def update_review(review_id):
             gitrepo.git('update-ref', f'refs/contour/snapshots/{head}', head, repo=repo)
             with db():
                 db().execute('BEGIN IMMEDIATE')
+                if not can_publish(record, review_owners(record)):
+                    abort(403)
                 latest = one('SELECT MAX(number) number FROM revisions WHERE review=?', review_id)
                 if latest['number'] != last['number']:
                     raise ValueError('The review changed. Reload before adding a revision.')
                 number = last['number'] + 1
                 db().execute('INSERT INTO revisions VALUES (?,?,?)', (review_id, number, head))
+                db().execute('INSERT OR IGNORE INTO review_owners(review,user) VALUES (?,?)', (review_id, user))
                 db().execute('UPDATE reviews SET approved_by=NULL WHERE id=?', (review_id,))
                 event(review_id, f'published revision {number}')
             return redirect(url_for('review', review_id=review_id))
@@ -387,11 +420,12 @@ def update_review(review_id):
                         if not any(pair[column] and pair[column][0] == line for _, lines in groups for pair in lines):
                             abort(400, 'That line is outside the selected snapshot.')
                     result = db().execute(
-                        'INSERT INTO comments(review,revision,path,line,author,body) VALUES (?,?,?,?,?,?)',
-                        (review_id, side, path, line, user, field('comment', 12000)))
+                        'INSERT INTO comments(review,revision,path,line,author,body,is_task) VALUES (?,?,?,?,?,?,?)',
+                        (review_id, side, path, line, user, field('comment', 12000),
+                         int(request.form.get('kind', 'task') == 'task')))
                     anchor = f'comment-{result.lastrowid}'
                     event(review_id, f'commented on {path}')
-        elif action in ('state', 'read', 'archive'):
+        elif action in ('state', 'read', 'archive', 'reply'):
             comment = one('SELECT * FROM comments WHERE id=? AND review=?',
                           request.form.get('comment_id', type=int), review_id)
             if not comment:
@@ -399,12 +433,18 @@ def update_review(review_id):
             value = action_value or request.form.get('value')
             with db():
                 if action == 'state':
-                    if comment['author'] != user and record['owner'] != user:
+                    if comment['author'] != user and user not in review_owners(record):
                         abort(403)
-                    if value not in ('open', 'addressed', 'resolved'):
+                    if not comment['is_task'] or value not in ('open', 'addressed', 'resolved'):
                         abort(400)
                     db().execute('UPDATE comments SET state=? WHERE id=?', (value, comment['id']))
                     event(review_id, f'marked a comment {value}')
+                elif action == 'reply':
+                    result = db().execute('INSERT INTO comment_replies(comment,author,body) VALUES (?,?,?)',
+                                          (comment['id'], user, field('comment', 12000)))
+                    anchor = f'reply-{result.lastrowid}'
+                    db().execute('UPDATE comment_marks SET read=0 WHERE comment=?', (comment['id'],))
+                    event(review_id, f'replied to a comment on {comment["path"]}')
                 else:
                     if value not in ('0', '1'):
                         abort(400)

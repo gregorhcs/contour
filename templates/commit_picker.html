@@ -1,6 +1,17 @@
 {% macro commit_field(name, label, placeholder, endpoint='') %}
 <div class="commit-field">
-<label>{{ label }}<input name="{{ name }}" placeholder="{{ placeholder }}" required></label>
-<button type="button" data-pick-commit="{{ endpoint }}" aria-haspopup="dialog" aria-label="Browse commits for {{ label|lower }}">Browse commits</button>
+<label data-manual-commit>{{ label }}<input name="{{ name }}" placeholder="{{ placeholder }}" required></label>
+<div class="selected-commit" data-selected-commit hidden><span>{{ label }}</span><output></output><button type="button" data-edit-commit>Edit ref</button></div>
+{% if not endpoint %}<button type="button" data-pick-commit aria-haspopup="dialog" aria-label="Browse commits for {{ label|lower }}">Browse commits</button>{% endif %}
+</div>
+{% endmacro %}
+{% macro commit_browser() %}
+<div data-commit-browser>
+ <label>Search commits<input type="search" data-commit-search placeholder="Message, SHA, author, or branch" autocomplete="off"></label>
+ <div class="picker-results">
+  <ul data-commit-results aria-label="Commit results"></ul>
+  <button type="button" class="quiet" data-commit-more hidden>Show more commits</button>
+ </div>
+ <p data-commit-status role="status"></p>
 </div>
 {% endmacro %}

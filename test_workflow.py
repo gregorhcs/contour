@@ -88,7 +88,9 @@ class Workflow(unittest.TestCase):
         self.assertTrue(choices[0]['date'])
         url = post(owner, '/reviews', title='Compare the file', repo=repo, base='main', head=first).location
         self.assertTrue(url.startswith('/reviews/'))
-        first_view = page(owner, url, 'original', 'second snapshot', 'second.txt')
+        first_view = page(owner, url, 'original', 'second snapshot', 'second.txt',
+                          f'{first[:8]} · First change', 'Owners', 'id="revision-dialog"')
+        self.assertNotIn('id="revision-dialog"', page(reviewer, url))
         self.assertNotIn('Another changed file', first_view)
         page(owner, url + '?fragment=1&path=second.txt',
              'Another changed file', 'data-line="1"')
@@ -98,8 +100,8 @@ class Workflow(unittest.TestCase):
         post(reviewer, url, action='vote', vote='-1')
         post(reviewer, url, action='approve', revision='1')
         page(owner, url, 'Approved by reviewer')
-        post(owner, url, action='revision', head='topic')
-        page(owner, url + '?old=1&new=2', 'second snapshot', 'third snapshot')
+        post(reviewer, url, action='revision', head='topic')
+        page(owner, url + '?old=1&new=2', 'second snapshot', 'third snapshot', '· Second change')
         self.assertNotIn('Approved by reviewer', page(owner, url))
         for side, content in ((1, 'On the left'), (2, 'On the right')):
             post(reviewer, url, action='comment', side=side, line=1, comment=content,
@@ -108,11 +110,17 @@ class Workflow(unittest.TestCase):
         self.assertNotIn('On the left', page(owner, url + '?old=0&new=2'))
         post(owner, url, action='state', comment_id=1, value='addressed')
         post(owner, url, action='read:1', comment_id=1)
+        response = post(reviewer, url, action='reply', comment_id=1, comment='Reply on the left',
+                        old=1, new=2, path='example.txt')
+        self.assertTrue(response.location.endswith('#reply-1'))
+        self.assertNotIn('comment is-read" id="comment-1"',
+                         page(owner, url + '?old=1&new=2', 'Reply on the left', '<time datetime='))
         post(owner, url, action='archive:1', comment_id=1)
         self.assertNotIn('On the left', page(owner, url + '?tab=comments'))
-        page(owner, url + '?tab=comments&archive=1', 'On the left', 'Restore', 'Addressed')
+        page(owner, url + '?tab=comments&archive=1', 'On the left', 'Reply on the left', 'Restore', 'Addressed')
         page(reviewer, url + '?tab=comments', 'On the left')
         post(owner, url, action='archive', comment_id=1, value='0')
+        post(owner, url, action='read:1', comment_id=1)
         page(owner, url + '?tab=comments', 'On the left', 'is-read')
         post(owner, url, action='file-read', old=1, new=2, path='example.txt', value='1')
         page(owner, url + '?old=1&new=2', 'file-read')
@@ -123,7 +131,14 @@ class Workflow(unittest.TestCase):
         post(reviewer, url, action='comment', side=2, line=19,
              comment='On an unchanged line', old=1, new=2, path='stable.txt', full='1')
         page(owner, url + '?old=1&new=2&path=stable.txt', 'On an unchanged line')
+        post(reviewer, url, action='comment', side=2, comment='Whole-file discussion', kind='comment',
+             old=1, new=2, path='stable.txt')
+        html = page(reviewer, url + '?tab=comments', 'Whole-file discussion')
+        plain = html.split('id="comment-4"', 1)[1].split('</article>', 1)[0]
+        self.assertNotIn('Change status', plain)
+        self.assertNotIn('class="state', plain)
         post(reviewer, url, action='leave')
+        page(reviewer, url, 'id="revision-dialog"')
 
 
 if __name__ == '__main__':

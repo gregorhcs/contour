@@ -15,6 +15,10 @@
   box-sizing:border-box;
 }
 
+[hidden] {
+  display:none !important;
+}
+
 body {
   margin:0;
   color:var(--ink);
@@ -128,6 +132,15 @@ main {
 .brand span {
   color:#90c5f8;
   margin-right:.4rem;
+}
+
+.top .account button {
+  color:#f1f7ff;
+  border-color:#8199b0;
+}
+
+.top .account button:hover {
+  background:#28465f;
 }
 
 .account,.actions {
@@ -305,6 +318,10 @@ main {
   margin-left:.3rem;
 }
 
+.compare select {
+  text-overflow:ellipsis;
+}
+
 .file-search {
   padding:.6rem .8rem;
   margin-bottom:.65rem;
@@ -365,6 +382,14 @@ main {
   padding:.45rem .55rem;
   align-content:start;
   border-top:1px solid var(--line);
+}
+
+.diff-sides>div>[data-composer-slot] {
+  flex-basis:100%;
+}
+
+[data-composer-slot]:empty {
+  display:none;
 }
 
 .diff-sides>div+div,.diff-cell+.diff-cell {
@@ -434,8 +459,21 @@ main {
   gap:.35rem;
 }
 
-#commit-picker {
+#commit-picker,#revision-dialog {
   width:min(610px,92vw);
+}
+
+.selected-commit {
+  min-width:0;
+  font-weight:600;
+}
+
+.selected-commit output {
+  display:block;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  font-weight:400;
 }
 
 .picker-header {
@@ -487,17 +525,30 @@ main {
   opacity:.73;
 }
 
-.reviewers .actions {
-  margin-bottom:.55rem;
-}
-
-.votes {
+.reviewer-heading {
   display:flex;
-  gap:.7rem;
+  justify-content:space-between;
+  align-items:center;
+  gap:.35rem;
 }
 
-.approve {
-  margin-bottom:.6rem;
+.reviewer-heading h2 {
+  margin:0;
+}
+
+.reviewers section + section {
+  border-top:1px solid var(--line);
+  margin-top:.75rem;
+  padding-top:.75rem;
+}
+
+.review-decision {
+  display:grid;
+  gap:.55rem;
+}
+
+.member-vote {
+  margin-inline-start:auto;
 }
 
 .members li {
@@ -517,10 +568,6 @@ main {
   color:#294c6c;
   font-size:.75rem;
   font-weight:700;
-}
-
-.revision-add form {
-  margin-top:.6rem;
 }
 
 .archive-switch {
@@ -599,7 +646,7 @@ main {
   color:#080d13;
 }
 
-.comment-tools,.comment-tools select {
+.comment-tools {
   font-size:.83rem;
   width:auto;
 }
@@ -611,8 +658,43 @@ main {
   margin-top:.35rem;
 }
 
-.comment-tools button,.comment-tools select {
+.comment-tools button {
   padding:.2rem .35rem;
+}
+
+.task-menu {
+  margin-inline-start:auto;
+}
+
+.task-menu > div {
+  display:flex;
+  gap:.25rem;
+  flex-wrap:wrap;
+}
+
+.replies {
+  list-style:none;
+  padding:0 0 0 .65rem;
+  border-inline-start:2px solid var(--line);
+  margin:.6rem 0;
+}
+
+.replies li + li {
+  margin-top:.55rem;
+}
+
+.composer {
+  margin:.35rem;
+  padding:.55rem;
+  background:white;
+  border:1px solid var(--line);
+  border-radius:6px;
+}
+
+.composer [data-compose-kind] {
+  display:flex;
+  align-items:center;
+  margin-inline-end:auto;
 }
 
 .quiet {
