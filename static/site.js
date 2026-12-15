@@ -55,6 +55,7 @@ async function loadFile(file, source = file.dataset.url) {
         file.dataset.url = url.href;
         const context = file.closest('[data-file-panel]').querySelector('[data-file-context]');
         if (context) {
+            context.hidden = Boolean(file.querySelector('[data-non-diffable]'));
             const full = file.dataset.full === '1';
             const contextUrl = new URL(context.href);
             contextUrl.searchParams.set('full', full ? '0' : '1');

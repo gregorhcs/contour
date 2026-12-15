@@ -633,6 +633,26 @@ main {
   color:#34546f;
 }
 
+.non-diffable {
+  display:flex;
+  align-items:flex-start;
+  gap:.65rem;
+  padding:1.15rem;
+  border-top:1px solid var(--line);
+  background:#f6f9fc;
+}
+
+.non-diffable .icon {
+  flex:none;
+  margin-top:.15rem;
+  color:var(--blue);
+}
+
+.non-diffable p {
+  margin:.15rem 0 0;
+  color:var(--muted);
+}
+
 .gap {
   display:block;
   width:100%;

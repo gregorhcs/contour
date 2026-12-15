@@ -6,7 +6,14 @@
 {% for side in (low,high) %}<div><strong>{{ side|revision_label }}</strong>{% if side in file_sides %}{{ add_comment(side) }}{% endif %}
 {% for c in inline.get((side,none),[]) %}{{ comment(c) }}{% endfor %}<div data-composer-slot></div></div>{% endfor %}
 </div>
+{% if non_diffable %}
+<div class="non-diffable" data-non-diffable>
+ <svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6zM14 3v5h5m-9 5h4m-4 4h4"/></svg>
+ <div><strong>Line diff unavailable</strong><p>{{ non_diffable }}. This format has no text lines to compare.</p></div>
+</div>
+{% else %}
 {% for heading, lines in groups %}{{ gap_button(loop.index0) }}<div class="hunk">{{ heading }}</div>
 {% with context_rows=lines %}{% include "diff_rows.html" %}{% endwith %}
 {% else %}<p class="panel">No textual changes in this comparison.</p>{% endfor %}
 {{ gap_button(groups|length) }}
+{% endif %}

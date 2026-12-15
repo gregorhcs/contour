@@ -33,11 +33,21 @@ class Workflow(unittest.TestCase):
             unchanged.write_text(''.join(f'Stable line {i}\n' for i in range(1, 21)))
             second = work / 'second.txt'
             second.write_text('Another original\n')
+            binary_files = {
+                'z_asset.uasset': b'old package pointer',
+                'z_photo.jpeg': b'old jpeg pointer',
+                'z_texture.PNG': b'\x89PNG\r\n\x1a\n\x00',
+                'z_unknown.bin': b'\0old bytes',
+            }
+            for name, content in binary_files.items():
+                (work / name).write_bytes(content)
             git('add', '.')
             git('commit', '-m', 'Base')
             git('switch', '-c', 'topic')
             path.write_text('second snapshot\n' + context.replace('Context line 20', 'Changed line 20'))
             second.write_text('Another changed file\n')
+            for name, content in binary_files.items():
+                (work / name).write_bytes(content + b'new bytes')
             git('commit', '-am', 'First change')
             first = git('rev-parse', 'HEAD')
             git('branch', 'first')
@@ -128,6 +138,11 @@ class Workflow(unittest.TestCase):
         page(owner, '/', 'In review for', 'Updated')
         page(owner, url + '?fragment=1&path=second.txt',
              'Another changed file', 'data-line="1"')
+        for path, label in (('z_asset.uasset', 'Unreal Engine binary asset'), ('z_photo.jpeg', 'JPEG image'),
+                            ('z_texture.PNG', 'PNG image'), ('z_unknown.bin', 'Binary file')):
+            html = page(owner, f'{url}?fragment=1&path={path}', 'Line diff unavailable', label, '+ File comment')
+            self.assertNotIn('data-line=', html)
+            page(owner, f'{url}?fragment=1&full=1&path={path}', 'Line diff unavailable', label)
         candidates = owner.get(url + '/revision-commits').json['commits']
         self.assertEqual([item['subject'] for item in candidates], ['Second change'])
         post(reviewer, url, action='join')
@@ -196,6 +211,9 @@ class Workflow(unittest.TestCase):
         rendered = page(owner, url + '?tab=comments', '<strong>Bold</strong>', '<code>F0-254</code>',
                         'https://nightingames.atlassian.net/browse/F0-253', 'href="https://example.com"', '&lt;script&gt;')
         self.assertNotIn('/browse/F0-254', rendered)
+        post(reviewer, url, action='comment', side=2, path='z_asset.uasset', kind='comment',
+             comment='Whole-file comment on the asset')
+        page(owner, url + '?path=z_asset.uasset', 'Line diff unavailable', 'Whole-file comment on the asset')
 
 
 if __name__ == '__main__':

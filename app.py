@@ -33,6 +33,7 @@ if not secret.exists():
         candidate.unlink()
 app = Flask(__name__)
 app.add_template_filter(rich_text.plain_title)
+app.add_template_filter(gitrepo.binary_format)
 app.config.update(SECRET_KEY=secret.read_text(), MAX_CONTENT_LENGTH=64_000,
                   SESSION_COOKIE_SAMESITE='Lax', SESSION_COOKIE_HTTPONLY=True,
                   SESSION_COOKIE_SECURE=os.getenv('REVIEW_SECURE_COOKIE') == '1')
@@ -412,6 +413,7 @@ def review(review_id):
     path, groups, paths, history, activity = '', [], [], [], []
     marked, inline = set(), {}
     outline, file_sides, gaps = [], set(), {}
+    non_diffable = None
     all_files = request.args.get('all_files') == '1'
     full = request.args.get('full') == '1'
     fragment = tab == 'files' and request.args.get('fragment') == '1'
@@ -433,7 +435,7 @@ def review(review_id):
                         abort(404)
                     paths.insert(0, path)
                 full = full or path not in changed
-                groups = gitrepo.comparison(repo, before, after, path, full)
+                groups, non_diffable = gitrepo.comparison(repo, before, after, path, full)
                 for comment in visible:
                     if comment['path'] == path:
                         inline.setdefault((comment['revision'], comment['line']), []).append(comment)
@@ -464,6 +466,7 @@ def review(review_id):
     return render_template('file_diff.html' if fragment else 'review.html',
                            review=record, revisions=revisions, low=low, high=high,
                            tab=tab, paths=paths, path=path, groups=groups, full=full, inline=inline,
+                           non_diffable=non_diffable,
                            outline=outline if all_files else paths, all_files=all_files, file_sides=file_sides,
                            changed=changed if tab == 'files' else (), gaps=gaps,
                            marked=marked, history=history, activity=activity, members=members,
@@ -554,8 +557,8 @@ def update_review(review_id):
                         abort(400, 'This file does not exist in the selected snapshot.')
                     if line is not None:
                         column = int(side == high)
-                        groups = gitrepo.comparison(repo, before, after, path,
-                                                    request.form.get('full') == '1' or path not in available)
+                        groups, _ = gitrepo.comparison(repo, before, after, path,
+                                                       request.form.get('full') == '1' or path not in available)
                         if not any(pair[column] and pair[column][0] == line for _, lines in groups for pair in lines):
                             abort(400, 'That line is outside the selected snapshot.')
                     result = db().execute(

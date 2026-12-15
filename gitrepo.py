@@ -136,10 +136,28 @@ def descendants(repo, base, oids):
                .decode('ascii').splitlines())
 
 
+def binary_format(path):
+    extension = Path(path).suffix.lower()
+    if extension in ('.uasset', '.umap', '.uexp', '.ubulk'):
+        return 'Unreal Engine binary asset'
+    if extension in ('.jpg', '.jpeg', '.jpe', '.jfif'):
+        return 'JPEG image'
+    if extension == '.png':
+        return 'PNG image'
+    if extension in ('.gif', '.webp', '.avif', '.bmp', '.ico', '.tif', '.tiff', '.psd', '.exr'):
+        return 'Binary image'
+    return None
+
+
 def comparison(repo, before, after, path, full=False):
-    """Align deletion and insertion runs while preserving both line numbers."""
+    """Return aligned text groups and the file format when a line diff is unavailable."""
+    format_name = binary_format(path)
+    if format_name:
+        return [], format_name
     diff = git('--literal-pathspecs', 'diff', '--no-renames', '--no-color', '--no-ext-diff',
                '--no-textconv', '-U2147483647' if full else '-U4', before, after, '--', path, repo=repo)
+    if any(line.startswith(b'Binary files ') for line in diff.splitlines()):
+        return [], 'Binary file'
     groups = []
     left, right = [], []
     old = new = 0
@@ -170,10 +188,12 @@ def comparison(repo, before, after, path, full=False):
             old += 1
             new += 1
     flush()
-    if not groups and full and not diff:
+    if not groups and (full or diff):
         try:
             blob = git('show', f'{after}:{path}', repo=repo)
-            if b'\0' not in blob:
+            if b'\0' in blob:
+                return [], 'Binary file'
+            if full and not diff:
                 lines = blob.decode('utf-8', 'replace').split('\n')
                 if lines[-1] == '':
                     lines.pop()
@@ -181,7 +201,7 @@ def comparison(repo, before, after, path, full=False):
                                              for n, text in enumerate(lines, 1)])]
         except GitError:
             pass
-    return groups
+    return groups, None
 
 
 def context_gaps(repo, after, path, groups):

@@ -38,7 +38,7 @@
 <section class="diff card {{ 'file-read' if file in marked else '' }}" data-file-panel>
  <div class="diff-head"><button type="button" class="file-toggle" data-file-toggle aria-expanded="{{ 'true' if open_file else 'false' }}" aria-controls="{{ panel_id }}"><strong>{{ file }}</strong></button>
  <div class="file-actions">
-  {% if file in changed %}<a class="quiet" data-file-context href="{{ url_for('review', review_id=review.id, old=low, new=high, path=file, full=0 if open_file and full else 1, all_files=1 if all_files else 0) }}">{{ 'Show changes' if open_file and full else 'Show full file' }}</a>{% endif %}
+  {% if file in changed and not (file|binary_format or (file == path and non_diffable)) %}<a class="quiet" data-file-context href="{{ url_for('review', review_id=review.id, old=low, new=high, path=file, full=0 if open_file and full else 1, all_files=1 if all_files else 0) }}">{{ 'Show changes' if open_file and full else 'Show full file' }}</a>{% endif %}
   <form method="post">{{ fields() }}{{ hidden('file',file) }}{{ hidden('value','0' if file in marked else '1') }}{{ read_button(file in marked, true) }}</form>
  </div></div>
  <div class="file-content" id="{{ panel_id }}" data-file="{{ file }}" data-url="{{ url_for('review', review_id=review.id, old=low, new=high, path=file, fragment=1, all_files=1 if all_files else 0) }}" {% if not open_file %}hidden{% endif %}
