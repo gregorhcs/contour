@@ -160,3 +160,31 @@ def comparison(repo, before, after, path, full=False):
         except GitError:
             pass
     return groups
+
+
+def context_gaps(repo, after, path, groups):
+    """Return the old/new starts and length of each omitted unchanged range."""
+    blob = git('show', f'{after}:{path}', repo=repo)
+    total = blob.count(b'\n') + int(bool(blob) and not blob.endswith(b'\n'))
+    next_line = [1, 1]
+    gaps = {}
+    for index, (header, pairs) in enumerate(groups):
+        line_numbers = [[pair[side][0] for pair in pairs if pair[side]] for side in (0, 1)]
+        heading = re.match(r'@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))?', header)
+        starts = [int(start) + int(count == '0') for start, count in
+                  (heading.groups()[:2], heading.groups()[2:])]
+        skipped = starts[1] - next_line[1]
+        if skipped > 0 and starts[0] - next_line[0] == skipped:
+            gaps[index] = (*next_line, skipped)
+        next_line = [numbers[-1] + 1 if numbers else start
+                     for numbers, start in zip(line_numbers, starts)]
+    if next_line[1] <= total:
+        gaps[len(groups)] = (*next_line, total - next_line[1] + 1)
+    return gaps
+
+
+def context_rows(repo, after, path, gap):
+    old, new, count = gap
+    lines = git('show', f'{after}:{path}', repo=repo).decode('utf-8', 'replace').split('\n')
+    return [((old + offset, text, ''), (new + offset, text, ''))
+            for offset, text in enumerate(lines[new - 1:new - 1 + count])]

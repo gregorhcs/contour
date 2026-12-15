@@ -5,7 +5,7 @@ import secrets
 import shutil
 import sqlite3
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from flask import Flask, abort, flash, g, jsonify, redirect, render_template, request, session, url_for
@@ -39,6 +39,8 @@ with sqlite3.connect(DATA / 'review.db', timeout=20) as database:
     database.execute('BEGIN IMMEDIATE')
     if not any(column[1] == 'is_task' for column in database.execute('PRAGMA table_info(comments)')):
         database.execute('ALTER TABLE comments ADD COLUMN is_task INTEGER NOT NULL DEFAULT 1 CHECK(is_task IN (0,1))')
+    if not any(column[1] == 'state' for column in database.execute('PRAGMA table_info(comment_replies)')):
+        database.execute("ALTER TABLE comment_replies ADD COLUMN state TEXT NOT NULL DEFAULT 'none'")
 
 
 @app.template_filter('display_time')
@@ -46,6 +48,21 @@ def display_time(value):
     if not value:
         return ''
     return datetime.fromisoformat(value).strftime('%d %b %Y, %H:%M UTC')
+
+
+@app.template_filter('review_age')
+def review_age(value):
+    minutes = max(0, int((datetime.now(timezone.utc) - datetime.fromisoformat(value).replace(
+        tzinfo=timezone.utc)).total_seconds() // 60))
+    if minutes >= 1440:
+        return f'{minutes // 1440}d'
+    if minutes >= 60:
+        return f'{minutes // 60}h'
+    return f'{minutes}m' if minutes else '<1m'
+
+
+REVIEW_TIMES = '''(SELECT created FROM events WHERE review=reviews.id ORDER BY id LIMIT 1) AS opened,
+                  (SELECT created FROM events WHERE review=reviews.id ORDER BY id DESC LIMIT 1) AS updated'''
 
 
 def db():
@@ -135,7 +152,8 @@ def logout():
 @app.get('/')
 def home():
     return render_template('home.html', repos=rows('SELECT * FROM repos ORDER BY name,id'),
-                           reviews=rows('SELECT reviews.*,repos.name repo_name FROM reviews JOIN repos ON repos.id=reviews.repo ORDER BY reviews.id DESC'))
+                           reviews=rows(f'''SELECT reviews.*,repos.name repo_name,{REVIEW_TIMES}
+                                            FROM reviews JOIN repos ON repos.id=reviews.repo ORDER BY reviews.id DESC'''))
 
 
 def repo_path(repo_id):
@@ -207,7 +225,7 @@ def create_review():
 
 
 def get_review(review_id):
-    record = one('''SELECT reviews.*,repos.name repo_name, users.name approver
+    record = one(f'''SELECT reviews.*,repos.name repo_name, users.name approver,{REVIEW_TIMES}
                     FROM reviews JOIN repos ON repos.id=reviews.repo
                     LEFT JOIN users ON users.id=approved_by WHERE reviews.id=?''', review_id)
     if not record:
@@ -225,7 +243,8 @@ def selected(revisions, params):
 
 
 def review_comments(review_id, archived):
-    return rows('''SELECT c.*,u.name,COALESCE(m.read,0) is_read
+    return rows('''SELECT c.*,u.name,COALESCE(m.read,0) is_read,
+                          CASE WHEN c.is_task THEN c.state ELSE 'none' END AS status
                    FROM comments c JOIN users u ON u.id=c.author
                    LEFT JOIN comment_marks m ON m.comment=c.id AND m.user=?
                    WHERE c.review=? AND COALESCE(m.archived,0)=? ORDER BY c.id''',
@@ -276,14 +295,16 @@ def review(review_id):
     all_comments = review_comments(review_id, int(archived))
     owners = review_owners(record)
     replies = {}
-    for reply in rows('''SELECT r.*,u.name FROM comment_replies r JOIN users u ON u.id=r.author
-                         JOIN comments c ON c.id=r.comment WHERE c.review=? ORDER BY r.id''', review_id):
+    for reply in rows('''SELECT r.*,u.name,r.state AS status,COALESCE(m.read,0) is_read
+                         FROM comment_replies r JOIN users u ON u.id=r.author
+                         JOIN comments c ON c.id=r.comment
+                         LEFT JOIN reply_marks m ON m.reply=r.id AND m.user=?
+                         WHERE c.review=? ORDER BY r.id''', current, review_id):
         replies.setdefault(reply['comment'], []).append(reply)
     path, groups, paths, history, activity = '', [], [], [], []
     marked, inline = set(), {}
-    file_query = request.args.get('file_query', '').strip()[:300]
-    matches, file_sides = [], set()
-    file_changed = False
+    outline, file_sides, gaps = [], set(), {}
+    all_files = request.args.get('all_files') == '1'
     full = request.args.get('full') == '1'
     fragment = tab == 'files' and request.args.get('fragment') == '1'
     try:
@@ -294,10 +315,8 @@ def review(review_id):
             visible = [c for c in all_comments if c['revision'] in (low, high)]
             paths = sorted(set(changed) | {c['path'] for c in visible})
             path = request.args.get('path', paths[0] if paths else '')
-            if file_query and not fragment:
-                snapshots = gitrepo.tree_files(repo, before) | gitrepo.tree_files(repo, after)
-                matches = sorted(name for name in snapshots
-                                 if file_query.casefold() in name.casefold())[:40]
+            if all_files and not fragment:
+                outline = sorted(gitrepo.tree_files(repo, before) | gitrepo.tree_files(repo, after))
             if path:
                 file_sides = {side for side, oid in ((low, before), (high, after))
                               if gitrepo.has_file(repo, oid, path)}
@@ -305,12 +324,21 @@ def review(review_id):
                     if not file_sides:
                         abort(404)
                     paths.insert(0, path)
-                file_changed = path in changed
-                full = full or not file_changed
+                full = full or path not in changed
                 groups = gitrepo.comparison(repo, before, after, path, full)
                 for comment in visible:
                     if comment['path'] == path:
                         inline.setdefault((comment['revision'], comment['line']), []).append(comment)
+                if not full and groups and high in file_sides:
+                    gaps = gitrepo.context_gaps(repo, after, path, groups)
+                if 'gap' in request.args:
+                    gap = gaps.get(request.args.get('gap', type=int))
+                    if not gap:
+                        abort(404)
+                    return render_template('diff_rows.html', context_rows=gitrepo.context_rows(repo, after, path, gap),
+                                           review=record, low=low, high=high, tab=tab, path=path, full=True,
+                                           inline=inline, owners=owners, replies=replies, archived=False,
+                                           expanded_gap=True, all_files=all_files)
             marked = {row['path'] for row in rows(
                 'SELECT path FROM file_marks WHERE review=? AND user=? AND old=? AND new=?',
                 review_id, current, low, high)}
@@ -328,7 +356,8 @@ def review(review_id):
     return render_template('file_diff.html' if fragment else 'review.html',
                            review=record, revisions=revisions, low=low, high=high,
                            tab=tab, paths=paths, path=path, groups=groups, full=full, inline=inline,
-                           file_query=file_query, matches=matches, file_sides=file_sides, file_changed=file_changed,
+                           outline=outline if all_files else paths, all_files=all_files, file_sides=file_sides,
+                           changed=changed if tab == 'files' else (), gaps=gaps,
                            marked=marked, history=history, activity=activity, members=members,
                            member=member, comments=all_comments, archived=archived, replies=replies,
                            owners=owners, may_publish=current in owners or member is not None, subjects=subjects)
@@ -341,6 +370,8 @@ def update_review(review_id):
     user = g.user['id']
     repo = repo_path(record['repo'])
     anchor = None
+    async_update = request.accept_mimetypes.best == 'application/json'
+    update = None
     try:
         if action == 'revision':
             if not can_publish(record, review_owners(record)):
@@ -394,7 +425,7 @@ def update_review(review_id):
                     event(review_id, message)
         elif action in ('comment', 'file-read'):
             low, high, before, after = selected(revisions, request.form)
-            path = field('path', 4000)
+            path = field('file' if action == 'file-read' and 'file' in request.form else 'path', 4000)
             available = gitrepo.files(repo, before, after)
             if (path not in available and not gitrepo.has_file(repo, before, path)
                 and not gitrepo.has_file(repo, after, path)):
@@ -402,10 +433,14 @@ def update_review(review_id):
             with db():
                 if action == 'file-read':
                     key = (review_id, user, low, high, path)
-                    if request.form.get('value') == '1':
+                    value = request.form.get('value')
+                    if value not in ('0', '1'):
+                        abort(400)
+                    if value == '1':
                         db().execute('INSERT OR IGNORE INTO file_marks VALUES (?,?,?,?,?)', key)
                     else:
                         db().execute('DELETE FROM file_marks WHERE review=? AND user=? AND old=? AND new=? AND path=?', key)
+                    update = {'read': value == '1'}
                 else:
                     side = request.form.get('side', type=int)
                     line = request.form.get('line', type=int)
@@ -430,32 +465,58 @@ def update_review(review_id):
                           request.form.get('comment_id', type=int), review_id)
             if not comment:
                 abort(404)
+            reply_id = request.form.get('reply_id', type=int)
+            target = comment
+            if reply_id is not None:
+                target = one('SELECT * FROM comment_replies WHERE id=? AND comment=?', reply_id, comment['id'])
+                if not target:
+                    abort(404)
             value = action_value or request.form.get('value')
             with db():
                 if action == 'state':
-                    if comment['author'] != user and user not in review_owners(record):
+                    if target['author'] != user and user not in review_owners(record):
                         abort(403)
-                    if not comment['is_task'] or value not in ('open', 'addressed', 'resolved'):
+                    if value not in ('none', 'open', 'addressed', 'resolved'):
                         abort(400)
-                    db().execute('UPDATE comments SET state=? WHERE id=?', (value, comment['id']))
-                    event(review_id, f'marked a comment {value}')
+                    if reply_id is None:
+                        db().execute('UPDATE comments SET state=?,is_task=? WHERE id=?',
+                                     ('open' if value == 'none' else value, int(value != 'none'), comment['id']))
+                    else:
+                        db().execute('UPDATE comment_replies SET state=? WHERE id=?', (value, reply_id))
+                    label = {'none': 'no task', 'open': 'not addressed', 'addressed': 'addressed', 'resolved': 'approved'}[value]
+                    event(review_id, f'changed a comment status to {label}')
+                    update = {'state': value}
                 elif action == 'reply':
-                    result = db().execute('INSERT INTO comment_replies(comment,author,body) VALUES (?,?,?)',
-                                          (comment['id'], user, field('comment', 12000)))
+                    result = db().execute('INSERT INTO comment_replies(comment,author,body,state) VALUES (?,?,?,?)',
+                                          (comment['id'], user, field('comment', 12000),
+                                           'open' if request.form.get('kind') == 'task' else 'none'))
                     anchor = f'reply-{result.lastrowid}'
                     db().execute('UPDATE comment_marks SET read=0 WHERE comment=?', (comment['id'],))
                     event(review_id, f'replied to a comment on {comment["path"]}')
                 else:
                     if value not in ('0', '1'):
                         abort(400)
-                    column = 'read' if action == 'read' else 'archived'
-                    db().execute(f'''INSERT INTO comment_marks(comment,user,{column}) VALUES (?,?,?)
-                                     ON CONFLICT(comment,user) DO UPDATE SET {column}=excluded.{column}''',
-                                 (comment['id'], user, int(value)))
+                    if reply_id is not None:
+                        if action != 'read':
+                            abort(400)
+                        db().execute('''INSERT INTO reply_marks(reply,user,read) VALUES (?,?,?)
+                                        ON CONFLICT(reply,user) DO UPDATE SET read=excluded.read''',
+                                     (reply_id, user, int(value)))
+                    else:
+                        column = 'read' if action == 'read' else 'archived'
+                        db().execute(f'''INSERT INTO comment_marks(comment,user,{column}) VALUES (?,?,?)
+                                         ON CONFLICT(comment,user) DO UPDATE SET {column}=excluded.{column}''',
+                                     (comment['id'], user, int(value)))
+                    if action == 'read':
+                        update = {'read': value == '1'}
         else:
             abort(400)
     except ValueError as exc:
+        if async_update:
+            return jsonify(error=str(exc)), 422
         flash(str(exc))
-    args = {key: request.form[key] for key in ('tab', 'old', 'new', 'path', 'archive', 'full')
+    if async_update and update is not None:
+        return jsonify(update)
+    args = {key: request.form[key] for key in ('tab', 'old', 'new', 'path', 'archive', 'full', 'all_files')
             if request.form.get(key)}
     return redirect(url_for('review', review_id=review_id, _anchor=anchor, **args))

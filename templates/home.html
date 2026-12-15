@@ -1,26 +1,25 @@
 {% extends "base.html" %}
 {% from "commit_picker.html" import commit_field with context %}
+{% from "review_controls.html" import review_times %}
 {% block content %}
 <div class="home-grid">
 <section>
-<h1>Reviews</h1>
-<ul class="review-list card">
-{% for review in reviews %}<li><a href="{{ url_for('review', review_id=review.id) }}"><strong>{{ review.title }}</strong><small>{{ review.repo_name }}</small></a><span class="badge {{ 'approved' if review.approved_by else '' }}">{{ 'Approved' if review.approved_by else 'Open' }}</span></li>
-{% else %}<li>No reviews yet.</li>{% endfor %}
-</ul>
 {% if repos %}
-<section class="card panel"><h2>New review</h2>
-<form method="post" action="{{ url_for('create_review') }}" class="stack">
+<section class="card panel new-review"><h2>New review</h2>
+<form method="post" action="{{ url_for('create_review') }}" class="new-review-form">
 <input type="hidden" name="csrf" value="{{ session.csrf }}">
 <label>Repository<select name="repo" data-repo-select>{% for repo in repos %}<option value="{{ repo.id }}" data-commit-url="{{ url_for('pick_commits', repo_id=repo.id) }}">{{ repo.name }}</option>{% endfor %}</select></label>
 <label>Title<input name="title" maxlength="120" required></label>
-<div class="pair">
 {{ commit_field('base', 'Base commit or ref', 'main') }}
 {{ commit_field('head', 'Head commit or ref', 'feature') }}
-</div>
 <button class="primary">Create review</button>
 </form></section>
 {% endif %}
+<h1>Reviews</h1>
+<ul class="review-list card">
+{% for review in reviews %}<li><div><a href="{{ url_for('review', review_id=review.id) }}"><strong>{{ review.title }}</strong><small>{{ review.repo_name }}</small></a>{{ review_times(review) }}</div><span class="badge {{ 'approved' if review.approved_by else '' }}">{{ 'Approved' if review.approved_by else 'Open' }}</span></li>
+{% else %}<li>No reviews yet.</li>{% endfor %}
+</ul>
 </section>
 <aside><section class="card panel"><h2>Repositories</h2>
 <ul class="repo-list">{% for repo in repos %}

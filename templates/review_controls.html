@@ -2,6 +2,7 @@
 {% macro fields() %}
 {{ hidden('csrf', session.csrf) }}{{ hidden('tab', tab) }}{{ hidden('old', low) }}{{ hidden('new', high) }}{{ hidden('path', path) }}
 {% if archived %}{{ hidden('archive', '1') }}{% endif %}{% if full %}{{ hidden('full', '1') }}{% endif %}
+{% if all_files %}{{ hidden('all_files', '1') }}{% endif %}
 {% endmacro %}
 {% macro icon(kind) %}
 <svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -10,34 +11,51 @@
 {% elif kind == 'archive' %}<path d="M4 8h16v12H4zM3 4h18v4H3zM10 12h4"/>
 {% elif kind == 'open' %}<path fill="currentColor" d="M5 4h12l-3 4 3 4H5z"/><path d="M5 4v16"/>
 {% elif kind == 'resolved' %}<path d="m6 7 3 3 8-7M6 15l3 3 8-7"/>
+{% elif kind == 'none' %}<circle cx="12" cy="12" r="5"/>
+{% elif kind in ('up','down') %}<g {% if kind == 'down' %}transform="rotate(180 12 12)"{% endif %}><path d="M8 10v10H4V10zM8 10l5-7c2 0 2 3 1 6h5a2 2 0 0 1 2 2l-2 7a2 2 0 0 1-2 2H8"/></g>
+{% elif kind == 'unread' %}<path d="m3 3 18 18M10.5 10.5a2 2 0 0 0 3 3M5.5 6.5C3 8.5 2 12 2 12s4 6 10 6c2 0 3.5-.5 5-1.5M9 6.4c1-.3 2-.4 3-.4 6 0 10 6 10 6s-.9 1.4-2.5 2.8"/>
 {% else %}<path d="m5 12 4 4L19 6"/>{% endif %}</svg>
 {% endmacro %}
 {% macro timestamp(created) %}
 {% if created %}<time datetime="{{ created.replace(' ', 'T') }}Z">{{ created|display_time }}</time>{% endif %}
 {% endmacro %}
+{% macro review_times(r) %}
+{% if r.opened %}<small class="review-times">In review for <span title="{{ r.opened|display_time }}">{{ r.opened|review_age }}</span> <span aria-hidden="true">·</span> Updated {{ timestamp(r.updated) }}</small>{% endif %}
+{% endmacro %}
+{% macro read_button(read, file=false) %}
+{% set label = ('Mark file' if file else 'Mark') ~ (' unread' if read else ' read') %}
+<button name="action" value="{{ 'file-read' if file else ('read:0' if read else 'read:1') }}" data-read="{{ 'file' if file else 'comment' }}" title="{{ label }}" aria-label="{{ label }}" aria-pressed="{{ 'true' if read else 'false' }}" class="black-icon read-toggle"><span data-mark-unread {% if read %}hidden{% endif %}>{{ icon('eye') }}</span><span data-mark-read {% if not read %}hidden{% endif %}>{{ icon('unread') }}</span></button>
+{% endmacro %}
+{% macro status_control(target) %}
+{% set states = {'open':'Not addressed', 'addressed':'Addressed', 'resolved':'Approved', 'none':'No task'} %}
+{% if g.user.id == target.author or g.user.id in owners %}
+<details class="task-menu"><summary class="state {{ target.status }}" title="{{ states[target.status] }}" aria-label="Change status. {{ states[target.status] }}" data-status>{{ icon(target.status) }}</summary><div class="state-options" aria-label="Comment status">
+{% for state, label in states.items() %}<button name="action" value="state:{{ state }}" class="state {{ state }}" data-set-status="{{ state }}" title="{{ label }}" aria-label="{{ label }}" aria-pressed="{{ 'true' if state == target.status else 'false' }}">{{ icon(state) }}</button>{% endfor %}
+</div></details>
+{% else %}<span class="state {{ target.status }}" role="img" title="{{ states[target.status] }}" aria-label="{{ states[target.status] }}">{{ icon(target.status) }}</span>{% endif %}
+{% endmacro %}
 {% macro comment(c) %}
-<article class="comment {{ 'is-read' if c.is_read else '' }}" id="comment-{{ c.id }}">
-<details {% if not c.is_read or archived %}open{% endif %}>
-<summary><strong>{{ c.name }}</strong><small>{{ timestamp(c.created) }} · {{ 'Base' if c.revision == 0 else 'Rev ' ~ c.revision }}</small>{% if c.is_task %}<span class="state {{ c.state }}">{{ icon(c.state) }}{{ c.state|capitalize }}</span>{% endif %}</summary>
+<article class="comment {{ 'is-read' if c.is_read else '' }}" id="comment-{{ c.id }}" data-comment-item>
+<details {% if not c.is_read %}open{% endif %}>
+<summary><strong>{{ c.name }}</strong><small>{{ timestamp(c.created) }} · {{ 'Base' if c.revision == 0 else 'Rev ' ~ c.revision }}</small></summary>
 <p>{{ c.body }}</p>
 {% if tab == 'comments' %}<small>{{ c.path }}{{ ':' ~ c.line if c.line else '' }}</small>
 {% if not archived %}<a class="context" href="{{ url_for('review', review_id=review.id, old=(c.revision-1 if c.revision else 0), new=(c.revision or 1), path=c.path, full=1) }}#comment-{{ c.id }}">View in diff</a>{% endif %}
 {% endif %}
 {% if replies.get(c.id) %}<ol class="replies">{% for reply in replies[c.id] %}
-<li id="reply-{{ reply.id }}"><strong>{{ reply.name }}</strong> <small>{{ timestamp(reply.created) }}</small><p>{{ reply.body }}</p></li>
+<li id="reply-{{ reply.id }}" class="reply {{ 'is-read' if reply.is_read else '' }}" data-comment-item>
+<details {% if not reply.is_read %}open{% endif %}><summary><strong>{{ reply.name }}</strong> <small>{{ timestamp(reply.created) }}</small></summary><p>{{ reply.body }}</p></details>
+<form method="post" class="comment-tools">{{ fields() }}{{ hidden('comment_id', c.id) }}{{ hidden('reply_id', reply.id) }}
+{{ read_button(reply.is_read) }}{{ status_control(reply) }}</form>
+</li>
 {% endfor %}</ol>{% endif %}
 </details>
 <form method="post" class="comment-tools">{{ fields() }}{{ hidden('comment_id', c.id) }}
-{% if archived %}{{ hidden('value','0') }}<button name="action" value="archive" title="Restore comment" class="black-icon">{{ icon('restore') }} Restore</button>
+{% if archived %}<button name="action" value="archive:0" title="Restore comment" class="black-icon">{{ icon('restore') }} Restore</button>
 {% else %}
 <button type="button" class="quiet" data-compose="reply" data-thread="{{ c.id }}">Reply</button>
-<button name="action" value="read:{{ '0' if c.is_read else '1' }}" title="{{ 'Mark unread' if c.is_read else 'Mark read' }}" aria-label="{{ 'Mark unread' if c.is_read else 'Mark read' }}" class="black-icon">{{ icon('eye') }}</button>
 <button name="action" value="archive:1" title="Archive comment" aria-label="Archive comment" class="black-icon">{{ icon('archive') }}</button>
-{% if c.is_task and (g.user.id == c.author or g.user.id in owners) %}
-<details class="task-menu"><summary>Change status</summary><div>
-{% for state in ('open','addressed','resolved') if state != c.state %}<button name="action" value="state:{{ state }}">{{ state|capitalize }}</button>{% endfor %}
-</div></details>{% endif %}
-{% endif %}</form>
+{% endif %}{{ read_button(c.is_read) }}{{ status_control(c) }}</form>
 <div data-composer-slot></div>
 </article>
 {% endmacro %}

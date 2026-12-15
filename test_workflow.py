@@ -27,7 +27,8 @@ class Workflow(unittest.TestCase):
             git('config', 'user.name', 'Fixture')
             git('config', 'user.email', 'fixture@example.com')
             path = work / 'example.txt'
-            path.write_text('original\n')
+            context = ''.join(f'Context line {i}\n' for i in range(2, 31))
+            path.write_text('original\n' + context)
             unchanged = work / 'stable.txt'
             unchanged.write_text(''.join(f'Stable line {i}\n' for i in range(1, 21)))
             second = work / 'second.txt'
@@ -35,12 +36,12 @@ class Workflow(unittest.TestCase):
             git('add', '.')
             git('commit', '-m', 'Base')
             git('switch', '-c', 'topic')
-            path.write_text('second snapshot\n')
+            path.write_text('second snapshot\n' + context.replace('Context line 20', 'Changed line 20'))
             second.write_text('Another changed file\n')
             git('commit', '-am', 'First change')
             first = git('rev-parse', 'HEAD')
             git('branch', 'first')
-            path.write_text('third snapshot\n')
+            path.write_text('third snapshot\n' + context.replace('Context line 20', 'Changed line 20'))
             git('commit', '-am', 'Second change')
             git('clone', '--bare', str(work), str(Path(root) / 'fixture.git'))
             git('--git-dir=' + str(Path(root) / 'fixture.git'), 'update-server-info')
@@ -73,6 +74,13 @@ class Workflow(unittest.TestCase):
                 self.assertIn(text, body)
             return body
 
+        def patch(client, route, **fields):
+            with client.session_transaction() as session:
+                fields['csrf'] = session['csrf']
+            response = client.post(route, data=fields, headers={'Accept': 'application/json'})
+            self.assertEqual(response.status_code, 200, response.get_data(as_text=True)[:800])
+            return response.json
+
         for client, user in ((owner, 'owner'), (reviewer, 'reviewer')):
             client.get('/signup')
             post(client, '/signup', name=user, password='sample-secret')
@@ -89,9 +97,15 @@ class Workflow(unittest.TestCase):
         url = post(owner, '/reviews', title='Compare the file', repo=repo, base='main', head=first).location
         self.assertTrue(url.startswith('/reviews/'))
         first_view = page(owner, url, 'original', 'second snapshot', 'second.txt',
-                          f'{first[:8]} · First change', 'Owners', 'id="revision-dialog"')
+                          f'{first[:8]} · First change', 'Owners', 'id="revision-dialog"',
+                          'File outline', 'Show full file', 'In review for', 'Updated', 'data-gap="1"')
         self.assertNotIn('id="revision-dialog"', page(reviewer, url))
         self.assertNotIn('Another changed file', first_view)
+        self.assertNotIn('Context line 10', first_view)
+        page(owner, url + '?fragment=1&path=example.txt&gap=1', 'Context line 10', 'data-expanded-gap')
+        page(owner, url + '?fragment=1&path=example.txt&gap=2', 'Context line 30')
+        self.assertEqual(owner.get(url + '?fragment=1&path=example.txt&gap=99').status_code, 404)
+        page(owner, '/', 'In review for', 'Updated')
         page(owner, url + '?fragment=1&path=second.txt',
              'Another changed file', 'data-line="1"')
         candidates = owner.get(url + '/revision-commits').json['commits']
@@ -113,6 +127,11 @@ class Workflow(unittest.TestCase):
         response = post(reviewer, url, action='reply', comment_id=1, comment='Reply on the left',
                         old=1, new=2, path='example.txt')
         self.assertTrue(response.location.endswith('#reply-1'))
+        self.assertEqual(patch(reviewer, url, action='state:resolved', comment_id=1, reply_id=1),
+                         {'state': 'resolved'})
+        self.assertEqual(patch(owner, url, action='read:1', comment_id=1, reply_id=1), {'read': True})
+        page(owner, url + '?tab=comments', 'id="reply-1" class="reply is-read"', 'title="Approved"')
+        self.assertEqual(patch(owner, url, action='state:none', comment_id=1, reply_id=1), {'state': 'none'})
         self.assertNotIn('comment is-read" id="comment-1"',
                          page(owner, url + '?old=1&new=2', 'Reply on the left', '<time datetime='))
         post(owner, url, action='archive:1', comment_id=1)
@@ -122,11 +141,12 @@ class Workflow(unittest.TestCase):
         post(owner, url, action='archive', comment_id=1, value='0')
         post(owner, url, action='read:1', comment_id=1)
         page(owner, url + '?tab=comments', 'On the left', 'is-read')
-        post(owner, url, action='file-read', old=1, new=2, path='example.txt', value='1')
+        self.assertEqual(patch(owner, url, action='file-read', old=1, new=2, file='example.txt', value='1'),
+                         {'read': True})
         page(owner, url + '?old=1&new=2', 'file-read')
         page(owner, url + '?tab=commits&old=1&new=2', 'Second change')
         page(owner, url + '?tab=activity', 'published revision 2', 'approved revision 1')
-        page(owner, url + '?file_query=stable', 'stable.txt')
+        page(owner, url + '?all_files=1', 'stable.txt')
         page(owner, url + '?old=1&new=2&path=stable.txt', 'Stable line 19', 'data-line="19"')
         post(reviewer, url, action='comment', side=2, line=19,
              comment='On an unchanged line', old=1, new=2, path='stable.txt', full='1')
@@ -135,8 +155,8 @@ class Workflow(unittest.TestCase):
              old=1, new=2, path='stable.txt')
         html = page(reviewer, url + '?tab=comments', 'Whole-file discussion')
         plain = html.split('id="comment-4"', 1)[1].split('</article>', 1)[0]
-        self.assertNotIn('Change status', plain)
-        self.assertNotIn('class="state', plain)
+        self.assertIn('title="No task"', plain)
+        self.assertIn('data-set-status="open"', plain)
         post(reviewer, url, action='leave')
         page(reviewer, url, 'id="revision-dialog"')
 

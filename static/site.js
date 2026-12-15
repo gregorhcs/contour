@@ -3,6 +3,8 @@ function openComment(button) {
     const thread = button.closest('.comment');
     const scope = reply ? thread : button.parentElement;
     const slot = scope.querySelector(':scope > [data-composer-slot]');
+    slot.hidden = false;
+    if (reply) thread.querySelector(':scope > details').open = true;
     const existing = slot.querySelector('textarea');
     if (existing) {
         existing.focus();
@@ -13,7 +15,7 @@ function openComment(button) {
     const form = document.querySelector('#comment-composer').content.firstElementChild.cloneNode(true);
     if (file) {
         form.elements.path.value = file.dataset.file;
-        form.elements.full.value = file.dataset.full || '0';
+        form.elements.full.value = button.closest('[data-expanded-gap]') ? '1' : file.dataset.full || '0';
     }
     form.elements.action.value = reply ? 'reply' : 'comment';
     form.elements.comment_id.value = button.dataset.thread || '';
@@ -22,9 +24,7 @@ function openComment(button) {
     const label = form.querySelector('[data-composer-label]');
     if (reply) {
         label.textContent = 'Reply';
-        form.querySelector('[data-compose-kind]').remove();
         form.querySelector('[data-post-compose]').textContent = 'Post reply';
-        thread.querySelector(':scope > details').open = true;
     } else {
         label.textContent = line ? 'Comment on line ' + line : 'File comment';
     }
@@ -53,6 +53,14 @@ async function loadFile(file, source = file.dataset.url) {
         file.dataset.loaded = '';
         file.dataset.full = url.searchParams.get('full') || '0';
         file.dataset.url = url.href;
+        const context = file.closest('[data-file-panel]').querySelector('[data-file-context]');
+        if (context) {
+            const full = file.dataset.full === '1';
+            const contextUrl = new URL(context.href);
+            contextUrl.searchParams.set('full', full ? '0' : '1');
+            context.href = contextUrl;
+            context.textContent = full ? 'Show changes' : 'Show full file';
+        }
     } catch {
         delete file.dataset.loaded;
         status.textContent = 'Could not load this diff. ';
@@ -66,23 +74,114 @@ async function loadFile(file, source = file.dataset.url) {
     }
 }
 
-document.addEventListener('toggle', event => {
-    const panel = event.target;
-    if (!panel.open || !(panel instanceof HTMLDetailsElement)) return;
-    const file = panel.querySelector(':scope > [data-file]');
-    if (file && !file.hasAttribute('data-loaded')) loadFile(file);
-}, true);
+function showFile(panel, open, load = true) {
+    const body = panel.querySelector('[data-file]');
+    panel.querySelector('[data-file-toggle]').setAttribute('aria-expanded', String(open));
+    body.hidden = !open;
+    if (open && load && !body.hasAttribute('data-loaded')) loadFile(body);
+}
+
+async function expandGap(button) {
+    const file = button.closest('[data-file]');
+    const url = new URL(file.dataset.url, location.href);
+    url.searchParams.set('gap', button.dataset.gap);
+    button.disabled = true;
+    try {
+        const response = await fetch(url);
+        if (!response.ok || response.redirected) throw new Error();
+        button.insertAdjacentHTML('beforebegin', await response.text());
+        button.previousElementSibling.querySelector('.line')?.focus();
+        button.remove();
+    } catch {
+        button.textContent = 'Could not load hidden lines. Retry';
+        button.disabled = false;
+    }
+}
 
 document.addEventListener('click', event => {
     const comment = event.target.closest('button[data-compose]');
-    if (comment) {
-        openComment(comment);
-    } else {
-        const context = event.target.closest('a[data-file-context]');
-        if (context && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
-            event.preventDefault();
-            loadFile(context.closest('[data-file]'), context.href);
+    if (comment) return openComment(comment);
+    const gap = event.target.closest('[data-gap]');
+    if (gap) return expandGap(gap);
+    const toggle = event.target.closest('[data-file-toggle]');
+    if (toggle) return showFile(toggle.closest('[data-file-panel]'), toggle.getAttribute('aria-expanded') === 'false');
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const context = event.target.closest('[data-file-context]');
+    if (context) {
+        event.preventDefault();
+        const panel = context.closest('[data-file-panel]');
+        showFile(panel, true, false);
+        loadFile(panel.querySelector('[data-file]'), context.href);
+    }
+    const outline = event.target.closest('[data-outline-file]');
+    if (outline) {
+        const body = Array.from(document.querySelectorAll('[data-file]')).find(file => file.dataset.file === outline.dataset.outlineFile);
+        if (!body) return;
+        event.preventDefault();
+        document.querySelector('[data-outline-file][aria-current]')?.removeAttribute('aria-current');
+        outline.setAttribute('aria-current', 'location');
+        const panel = body.closest('[data-file-panel]');
+        showFile(panel, true);
+        panel.scrollIntoView({block: 'start'});
+        panel.querySelector('[data-file-toggle]').focus({preventScroll: true});
+    }
+});
+
+document.addEventListener('submit', async event => {
+    const button = event.submitter;
+    if (!button?.matches('[data-read], [data-set-status]')) return;
+    event.preventDefault();
+    const form = event.target;
+    if (form.hasAttribute('aria-busy')) return;
+    const fields = new FormData(form, button);
+    const error = form.querySelector('[data-update-error]');
+    error?.remove();
+    form.setAttribute('aria-busy', 'true');
+    try {
+        const destination = form.getAttribute('action') || location.href;
+        const response = await fetch(destination, {method: 'POST', body: fields, headers: {Accept: 'application/json'}});
+        if (!response.ok || response.redirected) throw new Error();
+        const update = await response.json();
+        if (button.hasAttribute('data-read')) {
+            const file = button.dataset.read === 'file';
+            const target = button.closest(file ? '[data-file-panel]' : '[data-comment-item]');
+            const label = `${file ? 'Mark file' : 'Mark'} ${update.read ? 'unread' : 'read'}`;
+            target.classList.toggle(file ? 'file-read' : 'is-read', update.read);
+            if (file) {
+                form.elements.value.value = update.read ? '0' : '1';
+                if (update.read) showFile(target, false);
+            } else {
+                button.value = update.read ? 'read:0' : 'read:1';
+                target.querySelector(':scope > details').open = !update.read;
+                const composer = target.querySelector(':scope > [data-composer-slot]');
+                if (composer) composer.hidden = update.read;
+            }
+            button.setAttribute('aria-pressed', String(update.read));
+            button.setAttribute('aria-label', label);
+            button.title = label;
+            button.querySelector('[data-mark-read]').hidden = !update.read;
+            button.querySelector('[data-mark-unread]').hidden = update.read;
+        } else {
+            const menu = button.closest('.task-menu');
+            const status = menu.querySelector('[data-status]');
+            status.className = `state ${update.state}`;
+            status.title = button.title;
+            status.setAttribute('aria-label', `Change status. ${button.title}`);
+            status.replaceChildren(button.firstElementChild.cloneNode(true));
+            for (const option of menu.querySelectorAll('[data-set-status]')) {
+                option.setAttribute('aria-pressed', String(option === button));
+            }
+            menu.open = false;
+            status.focus();
         }
+    } catch {
+        const message = document.createElement('span');
+        message.dataset.updateError = '';
+        message.setAttribute('role', 'alert');
+        message.textContent = 'Could not save. Try again.';
+        form.append(message);
+    } finally {
+        form.removeAttribute('aria-busy');
     }
 });
 

@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% block title %}{{ review.title }}{% endblock %}
-{% from "review_controls.html" import hidden, fields, comment with context %}
+{% from "review_controls.html" import hidden, fields, comment, icon, read_button, review_times with context %}
 {% from "commit_picker.html" import commit_field, commit_browser with context %}
 {% macro commit_summary(oid, subject) %}{{ oid[:8] }} · {{ (subject or '(No commit message)')|truncate(72, true) }}{% endmacro %}
 {% block content %}
 <div class="review-header">
-<div><a class="back" href="{{ url_for('home') }}">{{ review.repo_name }} / Reviews</a><h1>{{ review.title }}</h1></div>
+<div><a class="back" href="{{ url_for('home') }}">{{ review.repo_name }} / Reviews</a><h1>{{ review.title }}</h1>{{ review_times(review) }}</div>
 <div class="actions review-header-actions"><span class="badge {{ 'approved' if review.approved_by else '' }}">{{ ('Approved by ' ~ review.approver) if review.approved_by else 'Open' }}</span>
 {% if may_publish %}<button type="button" class="primary" data-add-revision aria-haspopup="dialog">Add revision</button>{% endif %}</div>
 </div>
@@ -16,6 +16,7 @@
 {% if tab in ('files','commits') %}
 <form method="get" class="compare card">
 {{ hidden('tab',tab) }}
+{% if all_files %}{{ hidden('all_files', '1') }}{% endif %}
 <label>From<select name="old">{% for r in revisions[:-1] %}<option value="{{ r.number }}" {% if r.number==low %}selected{% endif %}>{{ 'Base' if not r.number else 'Revision ' ~ r.number }} · {{ commit_summary(r.oid, subjects.get(r.oid)) }}</option>{% endfor %}</select></label>
 <span aria-hidden="true">→</span>
 <label>To<select name="new">{% for r in revisions[1:] %}<option value="{{ r.number }}" {% if r.number==high %}selected{% endif %}>Revision {{ r.number }} · {{ commit_summary(r.oid, subjects.get(r.oid)) }}</option>{% endfor %}</select></label>
@@ -23,30 +24,29 @@
 </form>
 {% endif %}
 {% if tab == 'files' %}
-<details class="file-search card" {% if file_query %}open{% endif %}>
- <summary>Find any file</summary>
- <form method="get" class="actions">
-  {{ hidden('old',low) }}{{ hidden('new',high) }}
-  <input type="search" name="file_query" value="{{ file_query }}" maxlength="300" aria-label="File path" placeholder="Search paths in both snapshots" required>
-  <button>Find</button>
- </form>
- {% if file_query %}<ul>
-  {% for match in matches %}<li><a href="{{ url_for('review', review_id=review.id, old=low, new=high, path=match, full=1, file_query=file_query) }}">{{ match }}</a></li>
-  {% else %}<li>No matching paths.</li>{% endfor %}
- </ul>{% endif %}
-</details>
+<div class="file-layout">
+<nav class="file-outline card" aria-label="File outline">
+ <div class="outline-heading"><strong>{{ 'All files' if all_files else 'Files' }} <small>{{ outline|length }}</small></strong>
+ <a href="{{ url_for('review', review_id=review.id, old=low, new=high, path=path, full=1 if full else 0, all_files=0 if all_files else 1) }}">{{ 'Changed files' if all_files else 'All files' }}</a></div>
+ <ul>{% for file in outline %}<li><a data-outline-file="{{ file }}" {% if file == path %}aria-current="location"{% endif %} href="{{ url_for('review', review_id=review.id, old=low, new=high, path=file, all_files=1 if all_files else 0) }}">{{ file }}</a></li>{% endfor %}</ul>
+</nav>
 <div class="file-stack" aria-label="Changed files">
 {% for file in paths %}
-{% set open_file = file == path %}
-<details class="diff card {{ 'file-read' if file in marked else '' }}" {% if open_file %}open{% endif %}>
- <summary class="diff-head"><strong>{{ file }}</strong>{% if file in marked %}<small>Read</small>{% endif %}</summary>
- <div class="file-content" data-file="{{ file }}" data-url="{{ url_for('review', review_id=review.id, old=low, new=high, path=file, fragment=1) }}"
+{% set open_file = file == path and (file not in marked or request.args.get('path')) %}
+{% set panel_id = 'file-' ~ loop.index %}
+<section class="diff card {{ 'file-read' if file in marked else '' }}" data-file-panel>
+ <div class="diff-head"><button type="button" class="file-toggle" data-file-toggle aria-expanded="{{ 'true' if open_file else 'false' }}" aria-controls="{{ panel_id }}"><strong>{{ file }}</strong></button>
+ <div class="file-actions">
+  {% if file in changed %}<a class="quiet" data-file-context href="{{ url_for('review', review_id=review.id, old=low, new=high, path=file, full=0 if open_file and full else 1, all_files=1 if all_files else 0) }}">{{ 'Show changes' if open_file and full else 'Show full file' }}</a>{% endif %}
+  <form method="post">{{ fields() }}{{ hidden('file',file) }}{{ hidden('value','0' if file in marked else '1') }}{{ read_button(file in marked, true) }}</form>
+ </div></div>
+ <div class="file-content" id="{{ panel_id }}" data-file="{{ file }}" data-url="{{ url_for('review', review_id=review.id, old=low, new=high, path=file, fragment=1, all_files=1 if all_files else 0) }}" {% if not open_file %}hidden{% endif %}
       {% if open_file %}data-loaded{% endif %} {% if open_file and full %}data-full="1"{% endif %}>
   {% if open_file %}{% include "file_diff.html" %}{% endif %}
  </div>
-</details>
+</section>
 {% else %}<p class="card panel">No changed files.</p>{% endfor %}
-</div>
+</div></div>
 {% elif tab == 'commits' %}
 <ul class="review-list card">{% for oid,author,subject in history %}<li><strong title="{{ oid }} · {{ subject }}">{{ commit_summary(oid, subject) }}</strong><small>{{ author }}</small></li>{% else %}<li>No commits in this range.</li>{% endfor %}</ul>
 {% elif tab == 'activity' %}
@@ -60,13 +60,13 @@
 <section><h2>Owners</h2><ul class="members">{% for name in owners.values() %}<li><span class="avatar" aria-hidden="true">{{ name[0]|upper }}</span>{{ name }}</li>{% endfor %}</ul></section>
 <section><div class="reviewer-heading"><h2>Reviewers <small>{{ members|length }}</small></h2>
 <form method="post">{{ fields() }}<button class="quiet" name="action" value="{{ 'leave' if member else 'join' }}">{{ 'Leave review' if member else 'Join review' }}</button></form></div>
-<ul class="members">{% for person in members %}<li><span class="avatar" aria-hidden="true">{{ person.name[0]|upper }}</span>{{ person.name }}{% if person.vote %}<span class="member-vote" role="img" aria-label="{{ 'Thumbs up' if person.vote == 1 else 'Thumbs down' }}">{{ '👍' if person.vote == 1 else '👎' }}</span>{% endif %}</li>{% endfor %}</ul></section>
+<ul class="members">{% for person in members %}<li><span class="avatar" aria-hidden="true">{{ person.name[0]|upper }}</span>{{ person.name }}{% if person.vote %}<span class="member-vote {{ 'up' if person.vote == 1 else 'down' }}" role="img" aria-label="{{ 'Thumbs up' if person.vote == 1 else 'Thumbs down' }}">{{ icon('up' if person.vote == 1 else 'down') }}</span>{% endif %}</li>{% endfor %}</ul></section>
 <section class="review-decision" aria-label="Review decision">
 <form method="post" class="actions votes" aria-label="Review votes">{{ fields() }}{{ hidden('action','vote') }}
-{% for vote, icon, label in ((1,'👍','Thumbs up'), (-1,'👎','Thumbs down')) %}
+{% for vote, kind, label in ((1,'up','Thumbs up'), (-1,'down','Thumbs down')) %}
 {% set count = members|selectattr('vote','equalto',vote)|list|length %}
-{% if member %}<button name="vote" value="{{ 0 if member.vote==vote else vote }}" aria-pressed="{{ 'true' if member.vote==vote else 'false' }}" aria-label="{{ label }} ({{ count }})">{{ icon }} {{ count }}</button>
-{% else %}<span aria-label="{{ label }} ({{ count }})">{{ icon }} {{ count }}</span>{% endif %}
+{% if member %}<button class="{{ kind }}" name="vote" value="{{ 0 if member.vote==vote else vote }}" aria-pressed="{{ 'true' if member.vote==vote else 'false' }}" aria-label="{{ label }} ({{ count }})">{{ icon(kind) }} {{ count }}</button>
+{% else %}<span class="{{ kind }}" role="img" aria-label="{{ label }} ({{ count }})">{{ icon(kind) }} {{ count }}</span>{% endif %}
 {% endfor %}</form>
 {% if member and not review.approved_by and high == revisions[-1].number and low == 0 %}<form method="post" class="approve">{{ fields() }}{{ hidden('revision',high) }}<button class="primary" name="action" value="approve">Approve revision {{ high }}</button></form>{% endif %}
 </section>
