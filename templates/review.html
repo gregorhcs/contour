@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ review.title }}{% endblock %}
+{% block title %}{{ review.title|plain_title }}{% endblock %}
 {% from "review_controls.html" import hidden, fields, comment, icon, read_button, review_times with context %}
 {% from "commit_picker.html" import commit_field, commit_browser with context %}
 {% macro commit_summary(oid, subject) %}{{ oid[:8] }} · {{ (subject or '(No commit message)')|truncate(72, true) }}{% endmacro %}
@@ -18,9 +18,9 @@
 <form method="get" class="compare card">
 {{ hidden('tab',tab) }}
 {% if all_files %}{{ hidden('all_files', '1') }}{% endif %}
-<label>From<select name="old">{% for r in revisions[:-1] %}<option value="{{ r.number }}" {% if r.number==low %}selected{% endif %}>{{ 'Base' if not r.number else 'Revision ' ~ r.number }} · {{ commit_summary(r.oid, subjects.get(r.oid)) }}</option>{% endfor %}</select></label>
+<label>From<select name="old">{% for r in revisions[:-1] %}<option value="{{ r.number }}" {% if r.number==low %}selected{% endif %}>{{ r.number|revision_label }} · {{ commit_summary(r.oid, subjects.get(r.oid)) }}</option>{% endfor %}</select></label>
 <span aria-hidden="true">→</span>
-<label>To<select name="new">{% for r in revisions[1:] %}<option value="{{ r.number }}" {% if r.number==high %}selected{% endif %}>Revision {{ r.number }} · {{ commit_summary(r.oid, subjects.get(r.oid)) }}</option>{% endfor %}</select></label>
+<label>To<select name="new">{% for r in revisions[1:] %}<option value="{{ r.number }}" {% if r.number==high %}selected{% endif %}>{{ r.number|revision_label }} · {{ commit_summary(r.oid, subjects.get(r.oid)) }}</option>{% endfor %}</select></label>
 <button class="primary">Compare</button>
 </form>
 {% endif %}
@@ -51,7 +51,7 @@
 {% elif tab == 'commits' %}
 <ul class="review-list card">{% for oid,author,subject in history %}<li><strong title="{{ oid }} · {{ subject }}">{{ commit_summary(oid, subject) }}</strong><small>{{ author }}</small></li>{% else %}<li>No commits in this range.</li>{% endfor %}</ul>
 {% elif tab == 'activity' %}
-<ul class="review-list card">{% for entry in activity %}<li><span><strong>{{ entry.name }}</strong> {{ entry.text }}</span><small>{{ entry.created }} UTC</small></li>{% endfor %}</ul>
+<ul class="review-list card">{% for entry in activity %}<li><span><strong>{{ entry.name }}</strong> {{ entry.text|activity_text }}</span><small>{{ entry.created }} UTC</small></li>{% endfor %}</ul>
 {% else %}
 <div class="archive-switch"><a href="{{ url_for('review',review_id=review.id,tab='comments',archive=0 if archived else 1) }}">{{ 'Back to comments' if archived else 'View archived comments' }}</a></div>
 <div class="thread-list">{% for c in comments %}{{ comment(c) }}{% else %}<p class="card panel">{{ 'No archived comments.' if archived else 'No comments yet.' }}</p>{% endfor %}</div>
@@ -74,7 +74,7 @@
 {% if may_publish %}<dialog id="revision-dialog" aria-labelledby="revision-title" data-endpoint="{{ url_for('pick_commits', review_id=review.id) }}" data-fetch-url="{{ url_for('fetch_repo', repo_id=review.repo) }}">
 <form method="post" class="stack">{{ fields() }}{{ hidden('action','revision') }}
 <h2 id="revision-title">Add revision</h2>
-{{ commit_field('head', 'New head commit', 'Commit hash or branch name', true) }}
+{{ commit_field('head', 'Commit for ' ~ (revisions|length|revision_label), 'Commit hash or branch name', true) }}
 {{ commit_browser() }}
 <div class="actions"><button type="button" data-close-revision>Cancel</button><button class="primary" data-publish-revision>Publish revision</button></div>
 </form></dialog>{% endif %}

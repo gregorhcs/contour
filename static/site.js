@@ -258,30 +258,27 @@ for (const browser of document.querySelectorAll('[data-commit-browser]')) {
                 ].join(' · ');
                 button.append(heading, meta);
                 button.addEventListener('click', () => {
-                    const selected = field.querySelector('[data-selected-commit]');
-                    const manual = field.querySelector('[data-manual-commit]');
-                    manual.querySelector('input').value = commit.oid;
+                    const input = field.querySelector('input');
+                    input.value = commit.oid;
                     const form = field.closest('form');
                     const reviewTitle = form.elements.namedItem('title');
-                    if (manual.querySelector('input').name === 'head' && reviewTitle && !reviewTitle.value.trim()) {
+                    if (input.name === 'head' && reviewTitle && !reviewTitle.value.trim()) {
                         reviewTitle.value = commit.subject.slice(0, reviewTitle.maxLength);
                         reviewTitle.dataset.commitTitle = reviewTitle.value;
                     }
-                    manual.hidden = true;
-                    selected.hidden = false;
-                    selected.querySelector('[data-selected-hash]').textContent = commit.oid.slice(0, 8);
-                    const subject = selected.querySelector('[data-selected-subject]');
+                    const hash = field.querySelector('[data-selected-hash]');
+                    hash.textContent = commit.oid.slice(0, 8);
+                    hash.hidden = false;
+                    const subject = field.querySelector('[data-selected-subject]');
                     subject.textContent = title.textContent;
                     subject.title = `${commit.oid} · ${title.textContent}`;
-                    const summary = selected.querySelector('[data-pick-commit]');
-                    if (summary) {
-                        const label = field.querySelector('label').textContent.toLowerCase();
-                        summary.setAttribute('aria-label', `Change ${label} commit. ${commit.oid.slice(0, 8)} · ${title.textContent}`);
-                    }
-                    if (revision) dialog.querySelector('[data-publish-revision]').focus();
-                    else {
+                    if (revision) {
+                        field.querySelector('[data-manual-commit]').hidden = true;
+                        field.querySelector('[data-selected-commit]').hidden = false;
+                        dialog.querySelector('[data-publish-revision]').focus();
+                    } else {
                         dialog.close();
-                        summary?.focus();
+                        field.querySelector('[data-pick-commit]').focus();
                     }
                 });
                 item.append(button);
@@ -352,7 +349,7 @@ for (const browser of document.querySelectorAll('[data-commit-browser]')) {
         if (!endpoint) return;
         remoteEndpoint = repository.dataset.fetchUrl;
         field = trigger.closest('.commit-field');
-        dialog.querySelector('h2').textContent = `Choose ${field.querySelector('label').textContent} commit`;
+        dialog.querySelector('h2').textContent = `Choose commit for ${field.querySelector('.commit-field-label').textContent}`;
         openPicker();
     });
     more.addEventListener('click', () => fetchCommits(true));
@@ -372,18 +369,28 @@ for (const browser of document.querySelectorAll('[data-commit-browser]')) {
 const repositorySelect = document.querySelector('[data-repo-select]');
 repositorySelect?.addEventListener('change', () => {
     const form = repositorySelect.form;
-    for (const selection of form.querySelectorAll('[data-selected-commit]:not([hidden])')) {
-        const manual = selection.previousElementSibling;
-        manual.querySelector('input').value = '';
-        manual.hidden = false;
-        selection.hidden = true;
+    for (const field of form.querySelectorAll('.commit-field')) {
+        field.querySelector('input').value = '';
+        field.querySelector('[data-selected-hash]').hidden = true;
+        const subject = field.querySelector('[data-selected-subject]');
+        subject.textContent = 'Choose commit';
+        subject.removeAttribute('title');
     }
     const title = form.elements.namedItem('title');
     if (title.value === title.dataset.commitTitle) title.value = '';
     delete title.dataset.commitTitle;
 });
 
-for (const field of document.querySelectorAll('.commit-field')) {
+repositorySelect?.form.addEventListener('submit', event => {
+    for (const field of event.currentTarget.querySelectorAll('.commit-field')) {
+        if (field.querySelector('input').value) continue;
+        event.preventDefault();
+        field.querySelector('[data-pick-commit]').click();
+        break;
+    }
+});
+
+for (const field of document.querySelectorAll('#revision-dialog .commit-field')) {
     const edit = field.querySelector('[data-edit-commit]');
     edit.addEventListener('click', () => {
         edit.parentElement.hidden = true;

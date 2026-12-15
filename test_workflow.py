@@ -45,6 +45,9 @@ class Workflow(unittest.TestCase):
             git('commit', '-am', 'Second change')
             git('switch', '-c', 'alternate', 'main')
             git('commit', '--allow-empty', '-m', 'Alternate change')
+            git('commit', '--allow-empty', '-m', 'Archived snapshot')
+            git('tag', 'archive-point')
+            git('reset', '--hard', 'HEAD^')
             git('switch', 'topic')
             git('clone', '--bare', str(work), str(Path(root) / 'fixture.git'))
             git('--git-dir=' + str(Path(root) / 'fixture.git'), 'update-server-info')
@@ -89,7 +92,9 @@ class Workflow(unittest.TestCase):
             post(client, '/signup', name=user, password='sample-secret')
             client.get('/')
         post(owner, '/repos', url=remote)
-        home = page(owner, '/', 'Cloned fixture', 'Jira settings')
+        home = page(owner, '/', 'Cloned fixture', 'Jira settings', 'Revision #1', 'Search reviews')
+        self.assertNotIn('data-edit-commit', home)
+        self.assertEqual(home.count('data-pick-commit'), 2)
         import re
         repo = re.search(r'<option value="([a-f0-9]+)"', home)[1]
         choices = owner.get(f'/repos/{repo}/commits?q=First+change').json['commits']
@@ -97,6 +102,8 @@ class Workflow(unittest.TestCase):
         self.assertEqual(choices[0]['author'], 'Fixture')
         self.assertTrue(choices[0]['branch'])
         self.assertTrue(choices[0]['date'])
+        archived_commit = owner.get(f'/repos/{repo}/commits?q=archive-point').json['commits']
+        self.assertEqual([item['subject'] for item in archived_commit], ['Archived snapshot'])
         picker = owner.get(f'/repos/{repo}/commits?base=first').json
         self.assertEqual(picker['base'], first)
         self.assertEqual({item['subject'] for item in picker['commits'] if item['ahead_of_base']},
@@ -108,7 +115,7 @@ class Workflow(unittest.TestCase):
         url = post(owner, '/reviews', title='**Compare the file** F0-252', repo=repo, base='main', head=first).location
         self.assertTrue(url.startswith('/reviews/'))
         first_view = page(owner, url, 'original', 'second snapshot', 'second.txt',
-                          f'{first[:8]} · First change', 'Owners', 'id="revision-dialog"',
+                          f'x1 · {first[:8]} · First change', 'Owners', 'id="revision-dialog"',
                           'File outline', 'Show full file', 'In review for', 'Updated', 'data-gap="1"',
                           '<strong>Compare the file</strong>', 'https://nightingames.atlassian.net/browse/F0-252')
         self.assertNotIn('id="revision-dialog"', page(reviewer, url))
@@ -158,7 +165,7 @@ class Workflow(unittest.TestCase):
                          {'read': True})
         page(owner, url + '?old=1&new=2', 'file-read')
         page(owner, url + '?tab=commits&old=1&new=2', 'Second change')
-        page(owner, url + '?tab=activity', 'published revision 2', 'approved the review')
+        page(owner, url + '?tab=activity', 'published x2', 'approved the review')
         page(owner, url + '?all_files=1', 'stable.txt')
         page(owner, url + '?old=1&new=2&path=stable.txt', 'Stable line 19', 'data-line="19"')
         post(reviewer, url, action='comment', side=2, line=19,
@@ -174,9 +181,11 @@ class Workflow(unittest.TestCase):
         page(reviewer, url, 'id="revision-dialog"')
         fallback = post(reviewer, '/reviews', repo=repo, base='main', head='topic').location
         page(owner, fallback, '<h1>Second change</h1>')
-        matches = page(owner, f'/?repo={repo}&requester=1&state=approved', '<strong>Compare the file</strong>')
+        matches = page(owner, f'/?repo={repo}&requester=1&state=approved&q=THE+FILE+F0-252',
+                       '<strong>Compare the file</strong>')
         self.assertNotIn('Second change', matches)
         page(owner, f'/?repo={repo}&requester=2&state=approved', 'No matching reviews.')
+        page(owner, '/?q=missing+title', 'No matching reviews.')
         post(reviewer, url, action='comment', side=2, path='example.txt', kind='comment',
              comment='**Bold** F0-253 `F0-254` [link](https://example.com) <script>alert(1)</script>')
         rendered = page(owner, url + '?tab=comments', '<strong>Bold</strong>', '<code>F0-254</code>',

@@ -55,7 +55,7 @@ def commit(repo, ref):
 
 def require_ahead(repo, before, after):
     if before == after or not git('merge-base', before, after, repo=repo).decode().strip() == before:
-        raise GitError('The head must contain at least one new commit and descend from the previous snapshot.')
+        raise GitError('Choose a commit that comes after the starting commit in Git history.')
 
 
 def files(repo, before, after):
@@ -89,13 +89,25 @@ def subjects(repo, oids):
 
 def recent_commits(repo, query, offset, after=None, page_size=25):
     """Search recent branch history and name a branch for each result."""
+    query = query.strip()
+    exact = None
+    if query and not any(character.isspace() for character in query):
+        try:
+            exact = commit(repo, query)
+        except GitError:
+            pass
+        if exact and after and exact not in descendants(repo, after, [exact]):
+            exact = None
     refs = ['--branches']
     if after:
         refs.extend(['--ancestry-path', f'^{after}'])
-    raw = git('log', '--date-order', '--max-count=1000', '-z',
-              '--format=%H%x00%an%x00%aI%x00%s', *refs, '--',
+    fmt = '--format=%H%x00%an%x00%aI%x00%s'
+    raw = git('log', '--date-order', '--max-count=1000', '-z', fmt, *refs, '--',
               repo=repo).decode('utf-8', 'replace').split('\0')
     entries = list(zip(raw[::4], raw[1::4], raw[2::4], raw[3::4]))
+    if exact and not any(entry[0] == exact for entry in entries):
+        selected = git('show', '--no-patch', '-z', fmt, exact, '--', repo=repo).decode('utf-8', 'replace').split('\0')
+        entries.append(tuple(selected[:4]))
     if not entries:
         return [], None
     names = git('name-rev', '--name-only', '--refs=refs/heads/*',
@@ -108,8 +120,11 @@ def recent_commits(repo, query, offset, after=None, page_size=25):
         if branch == 'undefined':
             branch = ''
         searchable = ' '.join((oid, author, date, subject, branch)).casefold()
-        if all(term in searchable for term in terms):
-            matches.append(dict(oid=oid, author=author, date=date, subject=subject, branch=branch))
+        item = dict(oid=oid, author=author, date=date, subject=subject, branch=branch)
+        if oid == exact:
+            matches.insert(0, item)
+        elif all(term in searchable for term in terms):
+            matches.append(item)
     end = offset + page_size
     return matches[offset:end], end if end < len(matches) else None
 

@@ -9,6 +9,11 @@ markdown = MarkdownIt('commonmark', {'html': False}).disable('image')
 ticket = re.compile(r'\b[A-Z][A-Z0-9]+-[0-9]+\b')
 
 
+def plain_title(text):
+    return ''.join(token.content for token in markdown.parseInline(text)[0].children
+                   if token.type in ('text', 'code_inline'))
+
+
 def link_tickets(tokens, origin):
     result = []
     link_depth = 0

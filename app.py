@@ -32,6 +32,7 @@ if not secret.exists():
     finally:
         candidate.unlink()
 app = Flask(__name__)
+app.add_template_filter(rich_text.plain_title)
 app.config.update(SECRET_KEY=secret.read_text(), MAX_CONTENT_LENGTH=64_000,
                   SESSION_COOKIE_SAMESITE='Lax', SESSION_COOKIE_HTTPONLY=True,
                   SESSION_COOKIE_SECURE=os.getenv('REVIEW_SECURE_COOKIE') == '1')
@@ -53,6 +54,16 @@ def display_time(value):
     if not value:
         return ''
     return datetime.fromisoformat(value).strftime('%d %b %Y, %H:%M UTC')
+
+
+@app.template_filter('revision_label')
+def revision_label(number):
+    return f'x{number}' if number else 'Base'
+
+
+@app.template_filter('activity_text')
+def activity_text(text):
+    return re.sub(r'^(published|approved) revision ([0-9]+)$', r'\1 x\2', text)
 
 
 @app.template_filter('review_age')
@@ -173,6 +184,7 @@ def logout():
 
 @app.get('/')
 def home():
+    query = request.args.get('q', '').strip()[:120]
     repo = request.args.get('repo', '')
     requester = request.args.get('requester', type=int)
     state = request.args.get('state', '')
@@ -184,7 +196,10 @@ def home():
                        WHERE (?='' OR reviews.repo=?) AND (? IS NULL OR reviews.owner=?)
                          AND (? NOT IN ('open','approved') OR (reviews.approved_by IS NOT NULL)=(?='approved'))
                        ORDER BY reviews.id DESC''', repo, repo, requester, requester, state, state)
-    return render_template('home.html', repos=repos, reviews=reviews, requesters=requesters,
+    if query:
+        needle = query.casefold()
+        reviews = [review for review in reviews if needle in rich_text.plain_title(review['title']).casefold()]
+    return render_template('home.html', repos=repos, reviews=reviews, requesters=requesters, query=query,
                            selected_repo=repo, selected_requester=requester, selected_state=state,
                            new_repo=request.args.get('new_repo', ''), jira_url=jira_origin())
 
@@ -277,8 +292,12 @@ def create_review():
         if not one('SELECT id FROM repos WHERE id=?', repo_id):
             abort(404)
         repo = repo_path(repo_id)
-        base = gitrepo.commit(repo, field('base'))
-        head = gitrepo.commit(repo, field('head'))
+        base_input = request.form.get('base', '').strip()
+        head_input = request.form.get('head', '').strip()
+        if not base_input or not head_input:
+            raise ValueError('Choose a commit for Base and Revision #1.')
+        base = gitrepo.commit(repo, base_input)
+        head = gitrepo.commit(repo, head_input)
         title = request.form.get('title', '').strip()
         if len(title) > 120:
             raise ValueError('Keep the title to 120 characters.')
@@ -478,7 +497,7 @@ def update_review(review_id):
                 number = last['number'] + 1
                 db().execute('INSERT INTO revisions VALUES (?,?,?)', (review_id, number, head))
                 db().execute('INSERT OR IGNORE INTO review_owners(review,user) VALUES (?,?)', (review_id, user))
-                event(review_id, f'published revision {number}')
+                event(review_id, f'published x{number}')
             return redirect(url_for('review', review_id=review_id))
         if action in ('join', 'leave', 'approve', 'vote'):
             with db():

@@ -1,19 +1,25 @@
 {% macro commit_field(name, label, placeholder, inline=false) %}
 {% set input_id = ('revision-' if inline else 'commit-') ~ name %}
 <div class="commit-field">
+{% if not inline %}
+<span class="commit-field-label" id="{{ input_id }}-label">{{ label }}</span>
+<input type="hidden" id="{{ input_id }}" name="{{ name }}">
+<button type="button" class="selected-commit" data-pick-commit aria-haspopup="dialog" aria-labelledby="{{ input_id }}-label {{ input_id }}-subject">
+ <code data-selected-hash hidden></code><span id="{{ input_id }}-subject" data-selected-subject>Choose commit</span>
+ <span class="commit-chevron" aria-hidden="true">⌄</span>
+</button>
+{% else %}
 <label for="{{ input_id }}">{{ label }}</label>
 <div class="commit-input-row" data-manual-commit>
  <input id="{{ input_id }}" name="{{ name }}" placeholder="{{ placeholder }}" required>
- {% if not inline %}<button type="button" data-pick-commit aria-haspopup="dialog" aria-label="Browse commits for {{ label|lower }}">Browse commits</button>{% endif %}
 </div>
 <div class="commit-input-row" data-selected-commit hidden>
- {% if inline %}<div class="selected-commit">{% else %}<button type="button" class="selected-commit" data-pick-commit aria-haspopup="dialog" aria-label="Change {{ label|lower }} commit">{% endif %}
- <code data-selected-hash></code><span data-selected-subject></span>
- {% if not inline %}<span class="commit-chevron" aria-hidden="true">⌄</span></button>{% else %}</div>{% endif %}
+ <div class="selected-commit"><code data-selected-hash></code><span data-selected-subject></span></div>
  <button type="button" class="commit-edit" data-edit-commit title="Enter commit manually" aria-label="Enter {{ label|lower }} commit manually">
   <svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 16-1 5 5-1L20 8l-4-4L4 16zM13 7l4 4"/></svg>
  </button>
 </div>
+{% endif %}
 </div>
 {% endmacro %}
 {% macro commit_browser() %}

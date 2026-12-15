@@ -501,6 +501,10 @@ main {
   gap:.22rem;
 }
 
+.commit-field-label {
+  font-weight:600;
+}
+
 .commit-input-row {
   display:flex;
   gap:.35rem;
@@ -918,6 +922,11 @@ main {
 
 .review-filters label {
   min-width:8rem;
+}
+
+.review-filters .review-search {
+  flex:2;
+  min-width:12rem;
 }
 
 .review-list-item {

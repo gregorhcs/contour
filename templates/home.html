@@ -10,20 +10,21 @@
 {% for repo in repos %}<option value="{{ repo.id }}" title="{{ repo.url }}" data-commit-url="{{ url_for('pick_commits', repo_id=repo.id) }}" data-fetch-url="{{ url_for('fetch_repo', repo_id=repo.id) }}" {% if repo.id == new_repo %}selected{% endif %}>{{ repo.url|repo_name }}</option>
 {% else %}<option value="">Add a Git repository</option>{% endfor %}</select></label>
 <button type="button" data-open-dialog="add-repo-dialog" aria-haspopup="dialog">Add repository</button></div>
-<label>Title<input name="title" maxlength="120" placeholder="Defaults to the head commit message"></label>
-{% if repos %}{{ commit_field('base', 'Base', 'Commit hash or branch name') }}{{ commit_field('head', 'Head', 'Commit hash or branch name') }}
+<label>Title<input name="title" maxlength="120" placeholder="Defaults to the Revision #1 commit message"></label>
+{% if repos %}{{ commit_field('base', 'Base') }}{{ commit_field('head', 'Revision #1') }}
 <button class="primary">Create review</button>{% endif %}
 </form></section>
 <div class="reviews-heading"><h1>Reviews</h1><button type="button" class="quiet" data-open-dialog="jira-dialog" aria-haspopup="dialog">Jira settings</button></div>
 <form method="get" class="review-filters card panel" aria-label="Filter reviews">
+<label class="review-search">Search reviews<input name="q" type="search" value="{{ query }}" maxlength="120" placeholder="Search by title"></label>
 <label>Repository<select name="repo"><option value="">All repositories</option>{% for repo in repos %}<option value="{{ repo.id }}" {% if repo.id == selected_repo %}selected{% endif %}>{{ repo.url|repo_name }}</option>{% endfor %}</select></label>
 <label>Requester<select name="requester"><option value="">All requesters</option>{% for user in requesters %}<option value="{{ user.id }}" {% if user.id == selected_requester %}selected{% endif %}>{{ user.name }}</option>{% endfor %}</select></label>
 <label>State<select name="state"><option value="">All states</option>{% for state in ('open','approved') %}<option value="{{ state }}" {% if state == selected_state %}selected{% endif %}>{{ state|capitalize }}</option>{% endfor %}</select></label>
-<button>Filter</button>{% if selected_repo or selected_requester or selected_state %}<a href="{{ url_for('home') }}">Clear</a>{% endif %}
+<button>Filter</button>{% if query or selected_repo or selected_requester or selected_state %}<a href="{{ url_for('home') }}">Clear</a>{% endif %}
 </form>
 <ul class="review-list card">
 {% for review in reviews %}<li class="review-list-item"><div><strong class="review-list-title">{{ review.title|markdown(true) }}</strong><small>{{ review.repo_url|repo_name }} · {{ review.requester }}</small>{{ review_times(review) }}</div><div class="actions"><span class="badge {{ 'approved' if review.approved_by else '' }}">{{ 'Approved' if review.approved_by else 'Open' }}</span><a class="open-review" aria-label="View review {{ review.title }}" href="{{ url_for('review', review_id=review.id) }}">View review</a></div></li>
-{% else %}<li>{{ 'No matching reviews.' if selected_repo or selected_requester or selected_state else 'No reviews yet.' }}</li>{% endfor %}
+{% else %}<li>{{ 'No matching reviews.' if query or selected_repo or selected_requester or selected_state else 'No reviews yet.' }}</li>{% endfor %}
 </ul>
 </div>
 <dialog id="add-repo-dialog" aria-labelledby="add-repo-title">

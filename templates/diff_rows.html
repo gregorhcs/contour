@@ -3,7 +3,7 @@
 {% for entry in pair %}{% set side = low if loop.first else high %}
 <div class="diff-cell {{ entry[2] if entry else 'empty' }}">
 {% if entry %}<button type="button" class="line" data-compose="comment" data-side="{{ side }}" data-line="{{ entry[0] }}"
-aria-label="Comment on {{ 'base' if side == 0 else 'revision ' ~ side }}, line {{ entry[0] }}">
+aria-label="Comment on {{ side|revision_label }}, line {{ entry[0] }}">
 <span class="line-no">{{ entry[0] }}</span><span class="line-add" aria-hidden="true">+</span><code>{{ entry[1] }}</code></button>
 {% for c in inline.get((side,entry[0]),[]) %}{{ comment(c) }}{% endfor %}
 <div data-composer-slot></div>{% endif %}</div>

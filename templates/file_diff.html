@@ -3,7 +3,7 @@
 {% if index in gaps %}<button type="button" class="hunk gap" data-gap="{{ index }}">↕ Expand {{ gaps[index][2] }} hidden {{ 'line' if gaps[index][2] == 1 else 'lines' }}</button>{% endif %}
 {% endmacro %}
 <div class="diff-sides">
-{% for side in (low,high) %}<div><strong>{{ 'Base' if not side else 'Revision ' ~ side }}</strong>{% if side in file_sides %}{{ add_comment(side) }}{% endif %}
+{% for side in (low,high) %}<div><strong>{{ side|revision_label }}</strong>{% if side in file_sides %}{{ add_comment(side) }}{% endif %}
 {% for c in inline.get((side,none),[]) %}{{ comment(c) }}{% endfor %}<div data-composer-slot></div></div>{% endfor %}
 </div>
 {% for heading, lines in groups %}{{ gap_button(loop.index0) }}<div class="hunk">{{ heading }}</div>
