@@ -80,7 +80,7 @@
 </form></dialog>{% endif %}
 <template id="comment-composer"><form method="post" class="stack composer">{{ fields() }}
 {% if not full %}{{ hidden('full','0') }}{% endif %}
-{{ hidden('action','') }}{{ hidden('side','') }}{{ hidden('line','') }}{{ hidden('comment_id','') }}
+{{ hidden('action','') }}{{ hidden('side','') }}{{ hidden('line','') }}{{ hidden('asset_key','') }}{{ hidden('comment_id','') }}
 <label><span data-composer-label>Comment</span><textarea name="comment" rows="3" maxlength="12000" required></textarea></label>
 <div class="actions"><label data-compose-kind>Type <select name="kind"><option value="comment">Comment</option><option value="task">Task</option></select></label>
 <button type="button" data-cancel-compose>Cancel</button><button class="primary" data-post-compose>Post comment</button></div>

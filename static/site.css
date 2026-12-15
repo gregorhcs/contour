@@ -633,6 +633,74 @@ main {
   color:#34546f;
 }
 
+.asset-summary {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+  align-items:center;
+  padding:.65rem .8rem;
+  gap:.25rem .6rem;
+  border-top:1px solid var(--line);
+  overflow-wrap:anywhere;
+}
+
+.asset-summary small {
+  grid-column:1 / -1;
+}
+
+.asset-kind {
+  display:inline-block;
+  padding:.12rem .45rem;
+  margin-right:.25rem;
+  font-size:.86rem;
+  color:var(--blue);
+  background:var(--tint);
+  border-radius:4px;
+}
+
+.asset-group,.asset-section {
+  color:#34546f;
+  background:var(--tint);
+  font-size:.89rem;
+  padding:.32rem .8rem;
+  font-weight:600;
+  overflow-wrap:anywhere;
+}
+
+.asset-section {
+  padding-block:.7rem;
+  background:#f6f9fc;
+}
+
+.asset-row+.asset-row {
+  border-top:1px solid #ffffff99;
+}
+
+.asset-field {
+  display:grid;
+  grid-template-columns:1rem minmax(0,1fr);
+  gap:.12rem .35rem;
+  width:100%;
+  padding:.38rem .65rem;
+  border:0;
+  border-radius:0;
+  background:transparent;
+  text-align:left;
+  overflow-wrap:anywhere;
+  font-size:.88rem;
+  color:var(--muted);
+}
+
+.asset-field code {
+  grid-column:2;
+  white-space:pre-wrap;
+  color:var(--ink);
+  font:13px/1.45 ui-monospace,Consolas,monospace;
+}
+
+.asset-field:hover .line-add,.asset-field:focus-visible .line-add {
+  opacity:1;
+}
+
 .non-diffable {
   display:flex;
   align-items:flex-start;

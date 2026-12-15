@@ -39,7 +39,7 @@
 <details {% if not c.is_read %}open{% endif %}>
 <summary><strong>{{ c.name }}</strong><small>{{ timestamp(c.created) }} · {{ c.revision|revision_label }}</small></summary>
 <div class="comment-text">{{ c.body|markdown }}</div>
-{% if tab == 'comments' %}<small>{{ c.path }}{{ ':' ~ c.line if c.line else '' }}</small>
+{% if tab == 'comments' %}<small>{{ c.path }}{{ ':' ~ c.line if c.line else '' }}{% if c.asset_label %} · {{ c.asset_label }}{% endif %}</small>
 {% if not archived %}<a class="context" href="{{ url_for('review', review_id=review.id, old=(c.revision-1 if c.revision else 0), new=(c.revision or 1), path=c.path, full=1) }}#comment-{{ c.id }}">View in diff</a>{% endif %}
 {% endif %}
 </details>

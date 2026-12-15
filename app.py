@@ -15,6 +15,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 import gitrepo
 import rich_text
+import ue_diff
 
 ROOT = Path(__file__).parent
 DATA = Path(os.environ.get('REVIEW_DATA', ROOT / 'data'))
@@ -44,6 +45,9 @@ with sqlite3.connect(DATA / 'review.db', timeout=20) as database:
     database.execute('BEGIN IMMEDIATE')
     if not any(column[1] == 'is_task' for column in database.execute('PRAGMA table_info(comments)')):
         database.execute('ALTER TABLE comments ADD COLUMN is_task INTEGER NOT NULL DEFAULT 1 CHECK(is_task IN (0,1))')
+    if not any(column[1] == 'asset_key' for column in database.execute('PRAGMA table_info(comments)')):
+        database.execute('ALTER TABLE comments ADD COLUMN asset_key TEXT')
+        database.execute('ALTER TABLE comments ADD COLUMN asset_label TEXT')
     if not any(column[1] == 'state' for column in database.execute('PRAGMA table_info(comment_replies)')):
         database.execute("ALTER TABLE comment_replies ADD COLUMN state TEXT NOT NULL DEFAULT 'none'")
     if any(column[1] == 'name' for column in database.execute('PRAGMA table_info(repos)')):
@@ -414,6 +418,7 @@ def review(review_id):
     marked, inline = set(), {}
     outline, file_sides, gaps = [], set(), {}
     non_diffable = None
+    asset = None
     all_files = request.args.get('all_files') == '1'
     full = request.args.get('full') == '1'
     fragment = tab == 'files' and request.args.get('fragment') == '1'
@@ -435,10 +440,18 @@ def review(review_id):
                         abort(404)
                     paths.insert(0, path)
                 full = full or path not in changed
-                groups, non_diffable = gitrepo.comparison(repo, before, after, path, full)
                 for comment in visible:
                     if comment['path'] == path:
-                        inline.setdefault((comment['revision'], comment['line']), []).append(comment)
+                        target = comment['asset_key'] or comment['line']
+                        inline.setdefault((comment['revision'], target), []).append(comment)
+                if path.lower().endswith('.uasset'):
+                    sides = {s: oid for s, oid in ((low, before), (high, after)) if s in file_sides}
+                    try:
+                        asset = ue_diff.compare(repo, path, sides, inline)
+                    except (ue_diff.Unsupported, gitrepo.GitError) as exc:
+                        non_diffable = f'Unreal Engine binary asset. {exc}'
+                else:
+                    groups, non_diffable = gitrepo.comparison(repo, before, after, path, full)
                 if not full and groups and high in file_sides:
                     gaps = gitrepo.context_gaps(repo, after, path, groups)
                 if 'gap' in request.args:
@@ -466,7 +479,7 @@ def review(review_id):
     return render_template('file_diff.html' if fragment else 'review.html',
                            review=record, revisions=revisions, low=low, high=high,
                            tab=tab, paths=paths, path=path, groups=groups, full=full, inline=inline,
-                           non_diffable=non_diffable,
+                           non_diffable=non_diffable, asset=asset,
                            outline=outline if all_files else paths, all_files=all_files, file_sides=file_sides,
                            changed=changed if tab == 'files' else (), gaps=gaps,
                            marked=marked, history=history, activity=activity, members=members,
@@ -551,19 +564,33 @@ def update_review(review_id):
                 else:
                     side = request.form.get('side', type=int)
                     line = request.form.get('line', type=int)
+                    asset_key = request.form.get('asset_key') or None
+                    asset_label = None
                     if side not in (low, high) or (request.form.get('line') and not line):
                         abort(400)
                     if not gitrepo.has_file(repo, before if side == low else after, path):
                         abort(400, 'This file does not exist in the selected snapshot.')
-                    if line is not None:
+                    if asset_key:
+                        if line is not None or not path.lower().endswith('.uasset'):
+                            abort(400)
+                        try:
+                            snapshot = ue_diff.read(repo, before if side == low else after, path)
+                        except (ue_diff.Unsupported, gitrepo.GitError):
+                            abort(400, 'The asset preview is unavailable.')
+                        item = snapshot.fields.get(asset_key)
+                        if not item:
+                            abort(400, 'That field is outside the selected snapshot.')
+                        asset_label = f'{item.group} / {item.label}'
+                    elif line is not None:
                         column = int(side == high)
                         groups, _ = gitrepo.comparison(repo, before, after, path,
                                                        request.form.get('full') == '1' or path not in available)
                         if not any(pair[column] and pair[column][0] == line for _, lines in groups for pair in lines):
                             abort(400, 'That line is outside the selected snapshot.')
                     result = db().execute(
-                        'INSERT INTO comments(review,revision,path,line,author,body,is_task) VALUES (?,?,?,?,?,?,?)',
-                        (review_id, side, path, line, user, field('comment', 12000),
+                        '''INSERT INTO comments(review,revision,path,line,asset_key,asset_label,author,body,is_task)
+                           VALUES (?,?,?,?,?,?,?,?,?)''',
+                        (review_id, side, path, line, asset_key, asset_label, user, field('comment', 12000),
                          int(request.form.get('kind', 'task') == 'task')))
                     anchor = f'comment-{result.lastrowid}'
                     event(review_id, f'commented on {path}')

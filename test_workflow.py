@@ -11,6 +11,7 @@ state = tempfile.TemporaryDirectory()
 os.environ['REVIEW_DATA'] = state.name
 
 from app import app
+from test_ue import fixture
 
 
 class Workflow(unittest.TestCase):
@@ -33,6 +34,10 @@ class Workflow(unittest.TestCase):
             unchanged.write_text(''.join(f'Stable line {i}\n' for i in range(1, 21)))
             second = work / 'second.txt'
             second.write_text('Another original\n')
+            actor = work / 'z_lamp.uasset'
+            actor.write_bytes(fixture())
+            bp = work / 'z_light.uasset'
+            bp.write_bytes(fixture(True))
             binary_files = {
                 'z_asset.uasset': b'old package pointer',
                 'z_photo.jpeg': b'old jpeg pointer',
@@ -46,6 +51,8 @@ class Workflow(unittest.TestCase):
             git('switch', '-c', 'topic')
             path.write_text('second snapshot\n' + context.replace('Context line 20', 'Changed line 20'))
             second.write_text('Another changed file\n')
+            actor.write_bytes(fixture(number=2))
+            bp.write_bytes(fixture(True, 7, False))
             for name, content in binary_files.items():
                 (work / name).write_bytes(content + b'new bytes')
             git('commit', '-am', 'First change')
@@ -214,6 +221,26 @@ class Workflow(unittest.TestCase):
         post(reviewer, url, action='comment', side=2, path='z_asset.uasset', kind='comment',
              comment='Whole-file comment on the asset')
         page(owner, url + '?path=z_asset.uasset', 'Line diff unavailable', 'Whole-file comment on the asset')
+        lamp = page(owner, url + '?fragment=1&path=z_lamp.uasset',
+                    'External actor', 'RelativeLocation', 'X 2', '1 changed field')
+        key = re.search(r'data-asset-key="([a-f0-9]+)"', lamp)[1]
+        post(reviewer, url, action='comment', side=1, old=0, new=1, path='z_lamp.uasset',
+             asset_key=key, comment='Check the light location')
+        page(owner, url + '?old=1&new=2&path=z_lamp.uasset', 'Check the light location',
+             'No changes in decoded fields')
+        self.assertNotIn('Check the light location', page(owner, url + '?path=z_lamp.uasset'))
+        page(owner, url + '?tab=comments', 'Root / RelativeLocation')
+        light = page(owner, url + '?fragment=1&path=z_light.uasset',
+                     'Blueprint', 'In · Input', 'int = 7', '← VariableGet')
+        pin = re.search(r'data-asset-key="([a-f0-9]+)"', light)[1]
+        post(owner, url, action='comment', side=0, path='z_light.uasset',
+             asset_key=pin, comment='Check the original pin')
+        page(reviewer, url + '?path=z_light.uasset', 'Check the original pin')
+        with owner.session_transaction() as session:
+            data = dict(csrf=session['csrf'], action='comment', side=0, comment='Invalid',
+                        asset_key=pin, path='z_lamp.uasset')
+        self.assertEqual(owner.post(url, data=data).status_code, 400)
+        self.assertEqual(owner.post(url, data=dict(data, asset_key=key, line=1)).status_code, 400)
 
 
 if __name__ == '__main__':

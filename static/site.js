@@ -21,10 +21,13 @@ function openComment(button) {
     form.elements.comment_id.value = button.dataset.thread || '';
     form.elements.side.value = side || '';
     form.elements.line.value = line;
+    form.elements.asset_key.value = button.dataset.assetKey || '';
     const label = form.querySelector('[data-composer-label]');
     if (reply) {
         label.textContent = 'Reply';
         form.querySelector('[data-post-compose]').textContent = 'Post reply';
+    } else if (button.dataset.assetKey) {
+        label.textContent = button.getAttribute('aria-label');
     } else {
         label.textContent = line ? 'Comment on line ' + line : 'File comment';
     }
@@ -111,7 +114,7 @@ document.addEventListener('click', event => {
     const toggle = event.target.closest('[data-file-toggle]');
     if (toggle) return showFile(toggle.closest('[data-file-panel]'), toggle.getAttribute('aria-expanded') === 'false');
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    const context = event.target.closest('[data-file-context]');
+    const context = event.target.closest('[data-file-context], [data-asset-context]');
     if (context) {
         event.preventDefault();
         const panel = context.closest('[data-file-panel]');
