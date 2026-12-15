@@ -58,12 +58,12 @@ def display_time(value):
 
 @app.template_filter('revision_label')
 def revision_label(number):
-    return f'x{number}' if number else 'Base'
+    return f'#{number}' if number else 'Base'
 
 
 @app.template_filter('activity_text')
 def activity_text(text):
-    return re.sub(r'^(published|approved) revision ([0-9]+)$', r'\1 x\2', text)
+    return re.sub(r'^(published|approved) (?:revision |x)([0-9]+)$', r'\1 #\2', text)
 
 
 @app.template_filter('review_age')
@@ -186,10 +186,11 @@ def logout():
 def home():
     query = request.args.get('q', '').strip()[:120]
     repo = request.args.get('repo', '')
-    requester = request.args.get('requester', type=int)
-    state = request.args.get('state', '')
+    requester = request.args.get('requester', type=int) if 'requester' in request.args else g.user['id']
+    state = request.args.get('state', 'open')
     repos = sorted(rows('SELECT id,url FROM repos'), key=lambda r: (repo_name(r['url']).casefold(), r['url']))
-    requesters = rows('SELECT DISTINCT users.id,users.name FROM users JOIN reviews ON reviews.owner=users.id ORDER BY users.name')
+    requesters = rows('''SELECT id,name FROM users WHERE id=? OR id IN (SELECT owner FROM reviews)
+                         ORDER BY name''', g.user['id'])
     reviews = rows(f'''SELECT reviews.*,repos.url repo_url,users.name requester,{REVIEW_TIMES}
                        FROM reviews JOIN repos ON repos.id=reviews.repo
                        JOIN users ON users.id=reviews.owner
@@ -497,7 +498,7 @@ def update_review(review_id):
                 number = last['number'] + 1
                 db().execute('INSERT INTO revisions VALUES (?,?,?)', (review_id, number, head))
                 db().execute('INSERT OR IGNORE INTO review_owners(review,user) VALUES (?,?)', (review_id, user))
-                event(review_id, f'published x{number}')
+                event(review_id, f'published {revision_label(number)}')
             return redirect(url_for('review', review_id=review_id))
         if action in ('join', 'leave', 'approve', 'vote'):
             with db():

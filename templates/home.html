@@ -20,7 +20,7 @@
 <label>Repository<select name="repo"><option value="">All repositories</option>{% for repo in repos %}<option value="{{ repo.id }}" {% if repo.id == selected_repo %}selected{% endif %}>{{ repo.url|repo_name }}</option>{% endfor %}</select></label>
 <label>Requester<select name="requester"><option value="">All requesters</option>{% for user in requesters %}<option value="{{ user.id }}" {% if user.id == selected_requester %}selected{% endif %}>{{ user.name }}</option>{% endfor %}</select></label>
 <label>State<select name="state"><option value="">All states</option>{% for state in ('open','approved') %}<option value="{{ state }}" {% if state == selected_state %}selected{% endif %}>{{ state|capitalize }}</option>{% endfor %}</select></label>
-<button>Filter</button>{% if query or selected_repo or selected_requester or selected_state %}<a href="{{ url_for('home') }}">Clear</a>{% endif %}
+<button>Filter</button>{% if query or selected_repo or selected_requester or selected_state %}<a href="{{ url_for('home', requester='', state='') }}">Clear</a>{% endif %}
 </form>
 <ul class="review-list card">
 {% for review in reviews %}<li class="review-list-item"><div><strong class="review-list-title">{{ review.title|markdown(true) }}</strong><small>{{ review.repo_url|repo_name }} · {{ review.requester }}</small>{{ review_times(review) }}</div><div class="actions"><span class="badge {{ 'approved' if review.approved_by else '' }}">{{ 'Approved' if review.approved_by else 'Open' }}</span><a class="open-review" aria-label="View review {{ review.title }}" href="{{ url_for('review', review_id=review.id) }}">View review</a></div></li>

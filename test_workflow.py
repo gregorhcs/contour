@@ -92,7 +92,8 @@ class Workflow(unittest.TestCase):
             post(client, '/signup', name=user, password='sample-secret')
             client.get('/')
         post(owner, '/repos', url=remote)
-        home = page(owner, '/', 'Cloned fixture', 'Jira settings', 'Revision #1', 'Search reviews')
+        home = page(owner, '/', 'Cloned fixture', 'Jira settings', 'Revision #1', 'Search reviews',
+                    '<option value="1" selected>owner</option>', '<option value="open" selected>Open</option>')
         self.assertNotIn('data-edit-commit', home)
         self.assertEqual(home.count('data-pick-commit'), 2)
         import re
@@ -115,7 +116,7 @@ class Workflow(unittest.TestCase):
         url = post(owner, '/reviews', title='**Compare the file** F0-252', repo=repo, base='main', head=first).location
         self.assertTrue(url.startswith('/reviews/'))
         first_view = page(owner, url, 'original', 'second snapshot', 'second.txt',
-                          f'x1 · {first[:8]} · First change', 'Owners', 'id="revision-dialog"',
+                          f'#1 · {first[:8]} · First change', 'Owners', 'id="revision-dialog"',
                           'File outline', 'Show full file', 'In review for', 'Updated', 'data-gap="1"',
                           '<strong>Compare the file</strong>', 'https://nightingames.atlassian.net/browse/F0-252')
         self.assertNotIn('id="revision-dialog"', page(reviewer, url))
@@ -165,7 +166,7 @@ class Workflow(unittest.TestCase):
                          {'read': True})
         page(owner, url + '?old=1&new=2', 'file-read')
         page(owner, url + '?tab=commits&old=1&new=2', 'Second change')
-        page(owner, url + '?tab=activity', 'published x2', 'approved the review')
+        page(owner, url + '?tab=activity', 'published #2', 'approved the review')
         page(owner, url + '?all_files=1', 'stable.txt')
         page(owner, url + '?old=1&new=2&path=stable.txt', 'Stable line 19', 'data-line="19"')
         post(reviewer, url, action='comment', side=2, line=19,
@@ -181,6 +182,10 @@ class Workflow(unittest.TestCase):
         page(reviewer, url, 'id="revision-dialog"')
         fallback = post(reviewer, '/reviews', repo=repo, base='main', head='topic').location
         page(owner, fallback, '<h1>Second change</h1>')
+        page(owner, '/', 'No matching reviews.')
+        reviewer_home = page(reviewer, '/', 'Second change', '<option value="2" selected>reviewer</option>')
+        self.assertNotIn('<strong>Compare the file</strong>', reviewer_home)
+        page(owner, '/?requester=&state=', '<strong>Compare the file</strong>', 'Second change')
         matches = page(owner, f'/?repo={repo}&requester=1&state=approved&q=THE+FILE+F0-252',
                        '<strong>Compare the file</strong>')
         self.assertNotIn('Second change', matches)
