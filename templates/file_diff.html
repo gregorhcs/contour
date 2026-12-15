@@ -1,0 +1,21 @@
+{% from "review_controls.html" import fields, icon, comment, add_comment with context %}
+<div class="file-actions">
+{% if file_changed %}<a class="quiet" data-file-context href="{{ url_for('review', review_id=review.id, old=low, new=high, path=path, full=0 if full else 1) }}">{{ 'Show changes' if full else 'Show full file' }}</a>{% endif %}
+<form method="post">{{ fields() }}<input type="hidden" name="value" value="{{ '0' if path in marked else '1' }}">
+<button name="action" value="file-read" class="black-icon" title="{{ 'Mark file unread' if path in marked else 'Mark file read' }}" aria-label="{{ 'Mark file unread' if path in marked else 'Mark file read' }}">{{ icon('eye') }}</button></form>
+</div>
+<div class="diff-sides">
+{% for side in (low,high) %}<div><strong>{{ 'Base' if not side else 'Revision ' ~ side }}</strong>{% if side in file_sides %}{{ add_comment(side) }}{% endif %}
+{% for c in inline.get((side,none),[]) %}{{ comment(c) }}{% endfor %}</div>{% endfor %}
+</div>
+{% for heading, lines in groups %}<div class="hunk">{{ heading }}</div>
+{% for pair in lines %}<div class="diff-row">
+{% for entry in pair %}{% set side = low if loop.first else high %}
+<div class="diff-cell {{ entry[2] if entry else 'empty' }}">
+{% if entry %}<button type="button" class="line" data-comment data-side="{{ side }}" data-line="{{ entry[0] }}"
+aria-label="Comment on {{ 'base' if side == 0 else 'revision ' ~ side }}, line {{ entry[0] }}">
+<span class="line-no">{{ entry[0] }}</span><span class="line-add" aria-hidden="true">+</span><code>{{ entry[1] }}</code></button>
+{% for c in inline.get((side,entry[0]),[]) %}{{ comment(c) }}{% endfor %}
+{% endif %}</div>
+{% endfor %}</div>{% endfor %}
+{% else %}<p class="panel">No textual changes in this comparison.</p>{% endfor %}

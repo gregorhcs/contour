@@ -1,0 +1,6 @@
+{% macro commit_field(name, label, placeholder, endpoint='') %}
+<div class="commit-field">
+<label>{{ label }}<input name="{{ name }}" placeholder="{{ placeholder }}" required></label>
+<button type="button" data-pick-commit="{{ endpoint }}" aria-haspopup="dialog" aria-label="Browse commits for {{ label|lower }}">Browse commits</button>
+</div>
+{% endmacro %}

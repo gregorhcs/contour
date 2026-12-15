@@ -1,0 +1,39 @@
+{% macro hidden(name, value) %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endmacro %}
+{% macro fields() %}
+{{ hidden('csrf', session.csrf) }}{{ hidden('tab', tab) }}{{ hidden('old', low) }}{{ hidden('new', high) }}{{ hidden('path', path) }}
+{% if archived %}{{ hidden('archive', '1') }}{% endif %}{% if full %}{{ hidden('full', '1') }}{% endif %}
+{% endmacro %}
+{% macro icon(kind) %}
+<svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+{% if kind == 'eye' %}<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/>
+{% elif kind == 'restore' %}<path d="m9 6-5 5 5 5M4 11h10a5 5 0 0 1 5 5v2"/>
+{% elif kind == 'archive' %}<path d="M4 8h16v12H4zM3 4h18v4H3zM10 12h4"/>
+{% elif kind == 'open' %}<path fill="currentColor" d="M5 4h12l-3 4 3 4H5z"/><path d="M5 4v16"/>
+{% elif kind == 'resolved' %}<path d="m6 7 3 3 8-7M6 15l3 3 8-7"/>
+{% else %}<path d="m5 12 4 4L19 6"/>{% endif %}</svg>
+{% endmacro %}
+{% macro comment(c) %}
+<article class="comment {{ 'is-read' if c.is_read else '' }}" id="comment-{{ c.id }}">
+<details {% if not c.is_read or archived %}open{% endif %}>
+<summary><span class="state {{ c.state }}">{{ icon(c.state) }}{{ c.state|capitalize }}</span><strong>{{ c.name }}</strong><small>{{ 'Base' if c.revision == 0 else 'Rev ' ~ c.revision }}</small></summary>
+<p>{{ c.body }}</p>
+{% if tab == 'comments' %}<small>{{ c.path }}{{ ':' ~ c.line if c.line else '' }} · {{ c.created }} UTC</small>
+{% if not archived %}<a class="context" href="{{ url_for('review', review_id=review.id, old=(c.revision-1 if c.revision else 0), new=(c.revision or 1), path=c.path, full=1) }}#comment-{{ c.id }}">View in diff</a>{% endif %}
+{% endif %}
+</details>
+<form method="post" class="comment-tools">{{ fields() }}{{ hidden('comment_id', c.id) }}
+{% if archived %}{{ hidden('value','0') }}<button name="action" value="archive" title="Restore comment" class="black-icon">{{ icon('restore') }} Restore</button>
+{% else %}
+<button name="action" value="read:{{ '0' if c.is_read else '1' }}" title="{{ 'Mark unread' if c.is_read else 'Mark read' }}" aria-label="{{ 'Mark unread' if c.is_read else 'Mark read' }}" class="black-icon">{{ icon('eye') }}</button>
+<button name="action" value="archive:1" title="Archive comment" aria-label="Archive comment" class="black-icon">{{ icon('archive') }}</button>
+{% if g.user.id == c.author or g.user.id == review.owner %}
+<select name="value" aria-label="Comment state">
+{% for state in ('open','addressed','resolved') %}<option value="{{ state }}" {% if state == c.state %}selected{% endif %}>{{ state|capitalize }}</option>{% endfor %}
+</select><button name="action" value="state">Set</button>
+{% else %}{{ hidden('value','') }}{% endif %}
+{% endif %}</form>
+</article>
+{% endmacro %}
+{% macro add_comment(side) %}
+<button type="button" class="quiet" data-comment data-side="{{ side }}" aria-label="Add file comment on {{ 'base' if side == 0 else 'revision ' ~ side }}">+ File comment</button>
+{% endmacro %}

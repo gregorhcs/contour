@@ -28,10 +28,15 @@ class Workflow(unittest.TestCase):
             git('config', 'user.email', 'fixture@example.com')
             path = work / 'example.txt'
             path.write_text('original\n')
+            unchanged = work / 'stable.txt'
+            unchanged.write_text(''.join(f'Stable line {i}\n' for i in range(1, 21)))
+            second = work / 'second.txt'
+            second.write_text('Another original\n')
             git('add', '.')
             git('commit', '-m', 'Base')
             git('switch', '-c', 'topic')
             path.write_text('second snapshot\n')
+            second.write_text('Another changed file\n')
             git('commit', '-am', 'First change')
             first = git('rev-parse', 'HEAD')
             git('branch', 'first')
@@ -75,10 +80,20 @@ class Workflow(unittest.TestCase):
         post(owner, '/repos', name='Remote fixture', url=remote)
         home = page(owner, '/', 'Cloned Remote fixture')
         import re
-        repo = re.search(r'<option value="([a-f0-9]+)">', home)[1]
+        repo = re.search(r'<option value="([a-f0-9]+)"', home)[1]
+        choices = owner.get(f'/repos/{repo}/commits?q=First+change').json['commits']
+        self.assertEqual([item['oid'] for item in choices], [first])
+        self.assertEqual(choices[0]['author'], 'Fixture')
+        self.assertTrue(choices[0]['branch'])
+        self.assertTrue(choices[0]['date'])
         url = post(owner, '/reviews', title='Compare the file', repo=repo, base='main', head=first).location
         self.assertTrue(url.startswith('/reviews/'))
-        page(owner, url, 'original', 'second snapshot')
+        first_view = page(owner, url, 'original', 'second snapshot', 'second.txt')
+        self.assertNotIn('Another changed file', first_view)
+        page(owner, url + '?fragment=1&path=second.txt',
+             'Another changed file', 'data-line="1"')
+        candidates = owner.get(url + '/revision-commits').json['commits']
+        self.assertEqual([item['subject'] for item in candidates], ['Second change'])
         post(reviewer, url, action='join')
         post(reviewer, url, action='vote', vote='-1')
         post(reviewer, url, action='approve', revision='1')
@@ -103,6 +118,11 @@ class Workflow(unittest.TestCase):
         page(owner, url + '?old=1&new=2', 'file-read')
         page(owner, url + '?tab=commits&old=1&new=2', 'Second change')
         page(owner, url + '?tab=activity', 'published revision 2', 'approved revision 1')
+        page(owner, url + '?file_query=stable', 'stable.txt')
+        page(owner, url + '?old=1&new=2&path=stable.txt', 'Stable line 19', 'data-line="19"')
+        post(reviewer, url, action='comment', side=2, line=19,
+             comment='On an unchanged line', old=1, new=2, path='stable.txt', full='1')
+        page(owner, url + '?old=1&new=2&path=stable.txt', 'On an unchanged line')
         post(reviewer, url, action='leave')
 
 

@@ -7,7 +7,7 @@ import sqlite3
 import uuid
 from pathlib import Path
 
-from flask import Flask, abort, flash, g, redirect, render_template, request, session, url_for
+from flask import Flask, abort, flash, g, jsonify, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import gitrepo
@@ -221,6 +221,26 @@ def review_comments(review_id, archived):
                 g.user['id'], review_id, archived)
 
 
+@app.get('/repos/<repo_id>/commits')
+@app.get('/reviews/<int:review_id>/revision-commits')
+def pick_commits(repo_id=None, review_id=None):
+    after = None
+    if review_id is not None:
+        record, revisions = get_review(review_id)
+        if record['owner'] != g.user['id']:
+            abort(403)
+        repo_id, after = record['repo'], revisions[-1]['oid']
+    elif not one('SELECT id FROM repos WHERE id=?', repo_id):
+        abort(404)
+    try:
+        offset = max(0, min(request.args.get('offset', 0, type=int), 1000))
+        commits, next_offset = gitrepo.recent_commits(
+            repo_path(repo_id), request.args.get('q', '')[:160], offset, after)
+    except gitrepo.GitError as exc:
+        return jsonify(error=str(exc)), 422
+    return jsonify(commits=commits, next_offset=next_offset)
+
+
 @app.get('/reviews/<int:review_id>')
 def review(review_id):
     record, revisions = get_review(review_id)
@@ -234,18 +254,32 @@ def review(review_id):
     all_comments = review_comments(review_id, int(archived))
     path, groups, paths, history, activity = '', [], [], [], []
     marked, inline = set(), {}
+    file_query = request.args.get('file_query', '').strip()[:300]
+    matches, file_sides = [], set()
+    file_changed = False
     full = request.args.get('full') == '1'
+    fragment = tab == 'files' and request.args.get('fragment') == '1'
     try:
         low, high, before, after = selected(revisions, request.args)
         repo = repo_path(record['repo'])
         if tab == 'files':
-            paths = gitrepo.files(repo, before, after)
+            changed = gitrepo.files(repo, before, after)
             visible = [c for c in all_comments if c['revision'] in (low, high)]
-            paths = sorted(set(paths) | {c['path'] for c in visible})
+            paths = sorted(set(changed) | {c['path'] for c in visible})
             path = request.args.get('path', paths[0] if paths else '')
-            if path and path not in paths:
-                abort(404)
+            if file_query and not fragment:
+                snapshots = gitrepo.tree_files(repo, before) | gitrepo.tree_files(repo, after)
+                matches = sorted(name for name in snapshots
+                                 if file_query.casefold() in name.casefold())[:40]
             if path:
+                file_sides = {side for side, oid in ((low, before), (high, after))
+                              if gitrepo.has_file(repo, oid, path)}
+                if path not in paths:
+                    if not file_sides:
+                        abort(404)
+                    paths.insert(0, path)
+                file_changed = path in changed
+                full = full or not file_changed
                 groups = gitrepo.comparison(repo, before, after, path, full)
                 for comment in visible:
                     if comment['path'] == path:
@@ -258,10 +292,14 @@ def review(review_id):
         elif tab == 'activity':
             activity = rows('SELECT e.*,u.name FROM events e JOIN users u ON u.id=e.user WHERE review=? ORDER BY e.id DESC', review_id)
     except ValueError as exc:
+        if fragment:
+            return str(exc), 422
         flash(str(exc))
         return redirect(url_for('review', review_id=review_id, tab='activity')) if tab != 'activity' else (str(exc), 400)
-    return render_template('review.html', review=record, revisions=revisions, low=low, high=high,
+    return render_template('file_diff.html' if fragment else 'review.html',
+                           review=record, revisions=revisions, low=low, high=high,
                            tab=tab, paths=paths, path=path, groups=groups, full=full, inline=inline,
+                           file_query=file_query, matches=matches, file_sides=file_sides, file_changed=file_changed,
                            marked=marked, history=history, activity=activity, members=members,
                            member=member, comments=all_comments, archived=archived)
 
@@ -272,6 +310,7 @@ def update_review(review_id):
     action, _, action_value = request.form.get('action', '').partition(':')
     user = g.user['id']
     repo = repo_path(record['repo'])
+    anchor = None
     try:
         if action == 'revision':
             if record['owner'] != user:
@@ -324,9 +363,8 @@ def update_review(review_id):
             low, high, before, after = selected(revisions, request.form)
             path = field('path', 4000)
             available = gitrepo.files(repo, before, after)
-            if path not in available and not one(
-                'SELECT id FROM comments WHERE review=? AND path=? AND revision IN (?,?)',
-                review_id, path, low, high):
+            if (path not in available and not gitrepo.has_file(repo, before, path)
+                and not gitrepo.has_file(repo, after, path)):
                 abort(404)
             with db():
                 if action == 'file-read':
@@ -340,13 +378,18 @@ def update_review(review_id):
                     line = request.form.get('line', type=int)
                     if side not in (low, high) or (request.form.get('line') and not line):
                         abort(400)
+                    if not gitrepo.has_file(repo, before if side == low else after, path):
+                        abort(400, 'This file does not exist in the selected snapshot.')
                     if line is not None:
                         column = int(side == high)
-                        groups = gitrepo.comparison(repo, before, after, path, request.form.get('full') == '1')
+                        groups = gitrepo.comparison(repo, before, after, path,
+                                                    request.form.get('full') == '1' or path not in available)
                         if not any(pair[column] and pair[column][0] == line for _, lines in groups for pair in lines):
                             abort(400, 'That line is outside the selected snapshot.')
-                    db().execute('INSERT INTO comments(review,revision,path,line,author,body) VALUES (?,?,?,?,?,?)',
-                                 (review_id, side, path, line, user, field('comment', 12000)))
+                    result = db().execute(
+                        'INSERT INTO comments(review,revision,path,line,author,body) VALUES (?,?,?,?,?,?)',
+                        (review_id, side, path, line, user, field('comment', 12000)))
+                    anchor = f'comment-{result.lastrowid}'
                     event(review_id, f'commented on {path}')
         elif action in ('state', 'read', 'archive'):
             comment = one('SELECT * FROM comments WHERE id=? AND review=?',
@@ -375,4 +418,4 @@ def update_review(review_id):
         flash(str(exc))
     args = {key: request.form[key] for key in ('tab', 'old', 'new', 'path', 'archive', 'full')
             if request.form.get(key)}
-    return redirect(url_for('review', review_id=review_id, **args))
+    return redirect(url_for('review', review_id=review_id, _anchor=anchor, **args))

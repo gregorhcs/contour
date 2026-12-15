@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "commit_picker.html" import commit_field with context %}
 {% block content %}
 <div class="home-grid">
 <section>
@@ -11,9 +12,12 @@
 <section class="card panel"><h2>New review</h2>
 <form method="post" action="{{ url_for('create_review') }}" class="stack">
 <input type="hidden" name="csrf" value="{{ session.csrf }}">
-<label>Repository<select name="repo">{% for repo in repos %}<option value="{{ repo.id }}">{{ repo.name }}</option>{% endfor %}</select></label>
+<label>Repository<select name="repo" data-repo-select>{% for repo in repos %}<option value="{{ repo.id }}" data-commit-url="{{ url_for('pick_commits', repo_id=repo.id) }}">{{ repo.name }}</option>{% endfor %}</select></label>
 <label>Title<input name="title" maxlength="120" required></label>
-<div class="pair"><label>Base commit or ref<input name="base" placeholder="main" required></label><label>Head commit or ref<input name="head" placeholder="feature" required></label></div>
+<div class="pair">
+{{ commit_field('base', 'Base commit or ref', 'main') }}
+{{ commit_field('head', 'Head commit or ref', 'feature') }}
+</div>
 <button class="primary">Create review</button>
 </form></section>
 {% endif %}

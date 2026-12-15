@@ -7,6 +7,8 @@ Contour is a Git review workspace with a side-by-side diff and revision-specific
 - [x] Clone a Git server URL into a persistent bare repository and fetch updates.
 - [x] Create a review from a base and descendant head. Append new descendant revisions.
 - [x] Compare any earlier snapshot with a later one in Files and Commits.
+- [x] Browse and search recent commits in New review and Add revision.
+- [x] Stack collapsible diffs and find unchanged files by path.
 - [x] Post file and line comments on either side of the comparison. Browse every thread in Comments.
 - [x] Show Open, Addressed and Resolved with a red flag, green check and stacked blue checks.
 - [x] Collapse read comments, grey out read files, and restore archived comments. Each account has its own markers.
@@ -26,9 +28,9 @@ Open [Contour](http://localhost:8000), create an account, and enter a name and a
 
 The container accepts HTTP(S) and explicit `ssh://` URLs. It uses noninteractive Git authentication. For private repositories, supply a read-only Git credential helper or mount a client key and trusted known_hosts in the container user's home at `/home/review/.ssh`. Keep credentials out of URLs. For servers that redirect a repository URL, enter the final clone URL.
 
-1. Choose the cloned repository and enter the base and head commit hashes or refs.
-2. Open **Files** and use the + by a line or **File comment** on either side. Base comments belong to the baseline snapshot.
-3. Push new commits to your Git server, then choose **Fetch updates** on the repository and **Add revision** on the review.
+1. Choose the cloned repository and use **Browse commits** to pick the base and head. You can also enter a hash or ref directly.
+2. Open **Files** and click a file header to expand its diff. Click the code line on either side, or use **File comment** to comment on the whole file. Use **Show full file** for lines outside the diff or **Find any file** to open an unchanged file.
+3. Push new commits to your Git server, then choose **Fetch updates** on the repository and **Add revision** on the review. The revision picker lists commits that extend the latest revision.
 4. Sign in as a second user to join, vote and approve the current full review. The previous revision's comments and activity remain available.
 
 One Compose volume holds the DB, session key, and clones. This is a shared review space. Anyone with an account can view its cloned code. Set `REVIEW_INVITE_CODE` in `.env` before inviting users. If deploying behind an HTTPS reverse proxy, also set `REVIEW_SECURE_COOKIE=1`.

@@ -63,16 +63,55 @@ def files(repo, before, after):
     return [os.fsdecode(name) for name in names.split(b'\0') if name]
 
 
+def tree_files(repo, oid):
+    entries = git('ls-tree', '-r', '-z', oid, repo=repo).split(b'\0')
+    return {os.fsdecode(path) for entry in entries if entry
+            for meta, _, path in [entry.partition(b'\t')]
+            if meta.split()[1] == b'blob'}
+
+
+def has_file(repo, oid, path):
+    entry = git('--literal-pathspecs', 'ls-tree', oid, '--', path, repo=repo)
+    return bool(entry and entry.split(maxsplit=2)[1] == b'blob')
+
+
 def commits(repo, before, after):
     raw = git('log', '--reverse', '--topo-order', '-z', '--format=%H%x00%an%x00%s',
               f'{before}..{after}', '--', repo=repo).decode('utf-8', 'replace').split('\0')
     return list(zip(raw[::3], raw[1::3], raw[2::3]))
 
 
+def recent_commits(repo, query, offset, after=None, page_size=25):
+    """Search recent branch history and name a branch for each result."""
+    refs = ['--branches']
+    if after:
+        refs.extend(['--ancestry-path', f'^{after}'])
+    raw = git('log', '--date-order', '--max-count=1000', '-z',
+              '--format=%H%x00%an%x00%aI%x00%s', *refs, '--',
+              repo=repo).decode('utf-8', 'replace').split('\0')
+    entries = list(zip(raw[::4], raw[1::4], raw[2::4], raw[3::4]))
+    if not entries:
+        return [], None
+    names = git('name-rev', '--name-only', '--refs=refs/heads/*',
+                *(item[0] for item in entries), repo=repo).decode(
+                    'utf-8', 'replace').splitlines()
+    terms = query.casefold().split()
+    matches = []
+    for (oid, author, date, subject), name in zip(entries, names):
+        branch = re.split(r'[~^]', name, maxsplit=1)[0].removeprefix('heads/')
+        if branch == 'undefined':
+            branch = ''
+        searchable = ' '.join((oid, author, date, subject, branch)).casefold()
+        if all(term in searchable for term in terms):
+            matches.append(dict(oid=oid, author=author, date=date, subject=subject, branch=branch))
+    end = offset + page_size
+    return matches[offset:end], end if end < len(matches) else None
+
+
 def comparison(repo, before, after, path, full=False):
     """Align deletion and insertion runs while preserving both line numbers."""
     diff = git('--literal-pathspecs', 'diff', '--no-renames', '--no-color', '--no-ext-diff',
-               '--no-textconv', '-U200000' if full else '-U4', before, after, '--', path, repo=repo)
+               '--no-textconv', '-U2147483647' if full else '-U4', before, after, '--', path, repo=repo)
     groups = []
     left, right = [], []
     old = new = 0
