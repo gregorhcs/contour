@@ -1,36 +1,31 @@
-{% macro commit_field(name, label, placeholder, inline=false) %}
-{% set input_id = ('revision-' if inline else 'commit-') ~ name %}
+{% macro commit_field() %}
 <div class="commit-field">
-{% if not inline %}
-<span class="commit-field-label" id="{{ input_id }}-label">{{ label }}</span>
-<input type="hidden" id="{{ input_id }}" name="{{ name }}">
-<button type="button" class="selected-commit" data-pick-commit aria-haspopup="dialog" aria-labelledby="{{ input_id }}-label {{ input_id }}-subject">
- <code data-selected-hash hidden></code><span id="{{ input_id }}-subject" data-selected-subject>Choose commit</span>
- <span class="commit-chevron" aria-hidden="true">⌄</span>
-</button>
-{% else %}
-<label for="{{ input_id }}">{{ label }}</label>
-<div class="commit-input-row" data-manual-commit>
- <input id="{{ input_id }}" name="{{ name }}" placeholder="{{ placeholder }}" required>
-</div>
-<div class="commit-input-row" data-selected-commit hidden>
- <div class="selected-commit"><code data-selected-hash></code><span data-selected-subject></span></div>
- <button type="button" class="commit-edit" data-edit-commit title="Enter commit manually" aria-label="Enter {{ label|lower }} commit manually">
-  <svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4 16-1 5 5-1L20 8l-4-4L4 16zM13 7l4 4"/></svg>
+ <span class="commit-field-label" id="commit-label">Revision #1</span>
+ <button type="button" class="selected-commit" data-pick-commit aria-haspopup="dialog" aria-labelledby="commit-label commit-subject">
+  <span id="commit-subject" data-selected-subject>Choose commits</span><span class="commit-chevron" aria-hidden="true">⌄</span>
  </button>
-</div>
-{% endif %}
+ <div data-chosen hidden></div>
 </div>
 {% endmacro %}
-{% macro commit_browser() %}
+
+{% macro commit_browser(revision=false) %}
 <div data-commit-browser>
- <label>Search commits<input type="search" data-commit-search placeholder="Message, SHA, author, or branch" autocomplete="off"></label>
- <small class="commit-base-guide" data-base-guide hidden></small>
+ <div class="commit-filters">
+  <label>Search commits<input type="search" data-commit-search placeholder="Message or hash" autocomplete="off"></label>
+  <label>Author<select data-author><option value="">All authors</option></select></label>
+  <label>Branch<select data-branch><option value="">All branches</option></select></label>
+ </div>
  <div class="commit-remote"><small data-remote-status role="status"></small><button type="button" class="quiet" data-refresh-remote>Refresh remote</button></div>
  <div class="picker-results">
   <ul data-commit-results aria-label="Commit results"></ul>
   <button type="button" class="quiet" data-commit-more hidden>Show more commits</button>
  </div>
  <p data-commit-status role="status"></p>
+ <div class="picker-footer">
+  <button type="button" class="quiet" data-only-selected aria-pressed="false">0 selected</button>
+  <button type="button" class="quiet" data-clear>Clear</button>
+  <button type="button" data-close-dialog>Cancel</button>
+  <button type="{{ 'submit' if revision else 'button' }}" class="primary" data-use-commits disabled>{{ 'Publish revision' if revision else 'Use commits' }}</button>
+ </div>
 </div>
 {% endmacro %}

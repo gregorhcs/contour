@@ -2,6 +2,7 @@
 {% macro gap_button(index) %}
 {% if index in gaps %}<button type="button" class="hunk gap" data-gap="{{ index }}">↕ Expand {{ gaps[index][2] }} hidden {{ 'line' if gaps[index][2] == 1 else 'lines' }}</button>{% endif %}
 {% endmacro %}
+{% if path in conflicts %}<div class="snapshot-note">Showing both file states without highlighting. Skipped commits overlap this file, so the right side may include their changes.</div>{% endif %}
 <div class="diff-sides">
 {% for side in (low,high) %}<div><strong>{{ side|revision_label }}</strong>{% if side in file_sides %}{{ add_comment(side) }}{% endif %}
 {% for c in inline.get((side,none),[]) %}{{ comment(c) }}{% endfor %}<div data-composer-slot></div></div>{% endfor %}
@@ -19,7 +20,7 @@
 {% for c in threads %}<div class="hunk">{{ c.asset_label }}</div>{{ comment(c) }}{% endfor %}
 {% endfor %}
 {% else %}
-{% for heading, lines in groups %}{{ gap_button(loop.index0) }}<div class="hunk">{{ heading }}</div>
+{% for heading, lines in groups %}{{ gap_button(loop.index0) }}{% if path not in conflicts %}<div class="hunk">{{ heading }}</div>{% endif %}
 {% with context_rows=lines %}{% include "diff_rows.html" %}{% endwith %}
 {% else %}<p class="panel">No textual changes in this comparison.</p>{% endfor %}
 {{ gap_button(groups|length) }}

@@ -19,7 +19,7 @@
    {% for side in (low, high) %}<button type="button" data-bp-side="{{ side }}">{{ side|revision_label }}</button>{% endfor %}
    <button type="button" data-bp-side="both" aria-pressed="true">Split</button>
   </div>
-  <button type="button" data-bp-action="change" title="Focus next changed node">Next change</button>
+  <button type="button" data-bp-action="change" {% if path in conflicts %}hidden{% endif %} title="Focus next changed node">Next change</button>
   <button type="button" data-bp-action="wide" title="Expand graph (Esc to exit)">Expand</button>
  </div>
  {% endif %}
@@ -56,7 +56,7 @@
   </aside>
   </div>
   <div class="bp-hint"><span>Drag to pan · Scroll to zoom · Click a node or pin to discuss</span>
-   <span><i class="added"></i>Added <i class="removed"></i>Removed <i class="edited"></i>Changed</span>
+   <span {% if path in conflicts %}hidden{% endif %}><i class="added"></i>Added <i class="removed"></i>Removed <i class="edited"></i>Changed</span>
   </div>
  {% else %}
  {{ asset_rows(item.changed) }}

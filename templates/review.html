@@ -1,14 +1,22 @@
 {% extends "base.html" %}
 {% block title %}{{ review.title|plain_title }}{% endblock %}
 {% from "review_controls.html" import hidden, fields, comment, icon, read_button, review_times with context %}
-{% from "commit_picker.html" import commit_field, commit_browser with context %}
+{% from "commit_picker.html" import commit_browser with context %}
 {% macro commit_summary(oid, subject) %}{{ oid[:8] }} · {{ (subject or '(No commit message)')|truncate(72, true) }}{% endmacro %}
 {% block content %}
 <div class="review-header">
 <div><a class="back" href="{{ url_for('home') }}">{{ review.repo_url|repo_name }} / Reviews</a><h1>{{ review.title|markdown(true) }}</h1>{{ review_times(review) }}</div>
-<div class="actions review-header-actions"><span class="badge {{ 'approved' if review.approved_by else '' }}">{{ ('Approved by ' ~ review.approver) if review.approved_by else 'Open' }}</span>
-{% if member and not review.approved_by %}<form method="post">{{ fields() }}<button name="action" value="approve">Approve review</button></form>{% endif %}
-{% if may_publish %}<button type="button" class="primary" data-add-revision aria-haspopup="dialog">Add revision</button>{% endif %}</div>
+<div class="actions review-header-actions"><span class="badge {{ review.state }}">{{ ('Approved by ' ~ review.approver) if review.approved_by else review.state|capitalize }}</span>
+{% if member and review.state == 'open' %}<form method="post">{{ fields() }}<button name="action" value="approve">Approve review</button></form>{% endif %}
+{% if may_publish %}
+<form method="post">{{ fields() }}
+<select name="action" data-review-state aria-label="Change review state">
+<option value="">Change state…</option>
+{% if review.state != 'open' %}<option value="reopen">Reopen review</option>{% endif %}
+{% if review.state != 'denied' %}<option value="deny">Deny review</option>{% endif %}
+{% if review.state != 'archived' %}<option value="archive-review">Archive review</option>{% endif %}
+</select></form>
+<button type="button" class="primary" data-add-revision aria-haspopup="dialog">Add revision</button>{% endif %}</div>
 </div>
 <nav class="tabs" aria-label="Review sections">{% for item in ('files','commits','activity','comments') %}
 <a href="{{ url_for('review',review_id=review.id,tab=item,old=low,new=high) }}" {% if tab==item %}aria-current="page"{% endif %}>{{ item|capitalize }}</a>
@@ -18,9 +26,9 @@
 <form method="get" class="compare card">
 {{ hidden('tab',tab) }}
 {% if all_files %}{{ hidden('all_files', '1') }}{% endif %}
-<label>From<select name="old">{% for r in revisions[:-1] %}<option value="{{ r.number }}" {% if r.number==low %}selected{% endif %}>{{ r.number|revision_label }} · {{ commit_summary(r.oid, subjects.get(r.oid)) }}</option>{% endfor %}</select></label>
+<label>From<select name="old">{% for r in revisions[:-1] %}<option value="{{ r.number }}" {% if r.number==low %}selected{% endif %}>{{ r.number|revision_label }} · {% if r['count'] > 1 %}{{ r['count'] }} commits · {% endif %}{{ commit_summary(r.source, subjects.get(r.source)) }}</option>{% endfor %}</select></label>
 <span aria-hidden="true">→</span>
-<label>To<select name="new">{% for r in revisions[1:] %}<option value="{{ r.number }}" {% if r.number==high %}selected{% endif %}>{{ r.number|revision_label }} · {{ commit_summary(r.oid, subjects.get(r.oid)) }}</option>{% endfor %}</select></label>
+<label>To<select name="new">{% for r in revisions[1:] %}<option value="{{ r.number }}" {% if r.number==high %}selected{% endif %}>{{ r.number|revision_label }} · {% if r['count'] > 1 %}{{ r['count'] }} commits · {% endif %}{{ commit_summary(r.source, subjects.get(r.source)) }}</option>{% endfor %}</select></label>
 <button class="primary">Compare</button>
 </form>
 {% endif %}
@@ -38,7 +46,8 @@
 <section class="diff card {{ 'file-read' if file in marked else '' }}" data-file-panel>
  <div class="diff-head"><button type="button" class="file-toggle" data-file-toggle aria-expanded="{{ 'true' if open_file else 'false' }}" aria-controls="{{ panel_id }}"><strong>{{ file }}</strong></button>
  <div class="file-actions">
-  {% if file in changed and not (file|binary_format or (file == path and non_diffable)) %}<a class="quiet" data-file-context href="{{ url_for('review', review_id=review.id, old=low, new=high, path=file, full=0 if open_file and full else 1, all_files=1 if all_files else 0) }}">{{ 'Show changes' if open_file and full else 'Show full file' }}</a>{% endif %}
+  {% if file in conflicts %}<small title="Skipped edits overlap this file. Both states are shown without highlighting.">States only</small>{% endif %}
+  {% if file in changed and file not in conflicts and not (file|binary_format or (file == path and non_diffable)) %}<a class="quiet" data-file-context href="{{ url_for('review', review_id=review.id, old=low, new=high, path=file, full=0 if open_file and full else 1, all_files=1 if all_files else 0) }}">{{ 'Show changes' if open_file and full else 'Show full file' }}</a>{% endif %}
   <form method="post">{{ fields() }}{{ hidden('file',file) }}{{ hidden('value','0' if file in marked else '1') }}{{ read_button(file in marked, true) }}</form>
  </div></div>
  <div class="file-content" id="{{ panel_id }}" data-file="{{ file }}" data-url="{{ url_for('review', review_id=review.id, old=low, new=high, path=file, fragment=1, all_files=1 if all_files else 0) }}" {% if not open_file %}hidden{% endif %}
@@ -74,9 +83,9 @@
 {% if may_publish %}<dialog id="revision-dialog" aria-labelledby="revision-title" data-endpoint="{{ url_for('pick_commits', review_id=review.id) }}" data-fetch-url="{{ url_for('fetch_repo', repo_id=review.repo) }}">
 <form method="post" class="stack">{{ fields() }}{{ hidden('action','revision') }}
 <h2 id="revision-title">Add revision</h2>
-{{ commit_field('head', 'Commit for ' ~ (revisions|length|revision_label), 'Commit hash or branch name', true) }}
-{{ commit_browser() }}
-<div class="actions"><button type="button" data-close-revision>Cancel</button><button class="primary" data-publish-revision>Publish revision</button></div>
+<small>Choose commits after {{ (revisions|length - 1)|revision_label }} on the same line of history.</small>
+{{ commit_browser(true) }}
+<small class="selection-error" role="alert" hidden></small>
 </form></dialog>{% endif %}
 <template id="comment-composer"><form method="post" class="stack composer">{{ fields() }}
 {% if not full %}{{ hidden('full','0') }}{% endif %}

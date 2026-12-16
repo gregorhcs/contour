@@ -41,14 +41,17 @@ def environment():
             'GIT_SSH_COMMAND': 'ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no'}
 
 
-def git(*args, repo=None, timeout=30):
+def git(*args, repo=None, timeout=30, stdin=None, index=None, allow_conflicts=False):
+    env = environment()
+    if index:
+        env['GIT_INDEX_FILE'] = str(index)
     try:
         result = subprocess.run(
-            command(*args, repo=repo), capture_output=True, timeout=timeout, env=environment(),
+            command(*args, repo=repo), input=stdin, capture_output=True, timeout=timeout, env=env,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise GitError('Git could not finish. Check repository access and try again.') from exc
-    if result.returncode:
+    if result.returncode and not (allow_conflicts and result.returncode == 1):
         raise GitError('Git could not complete the request. Check the URL, access, or selected commits.')
     return result.stdout
 
@@ -58,11 +61,6 @@ def commit(repo, ref):
         raise GitError('Choose a commit or enter its hash.')
     return git('rev-parse', '--verify', '--end-of-options', f'{ref}^{{commit}}',
                repo=repo).decode().strip()
-
-
-def require_ahead(repo, before, after):
-    if before == after or not git('merge-base', before, after, repo=repo).decode().strip() == before:
-        raise GitError('Choose a commit that comes after the starting commit in Git history.')
 
 
 def files(repo, before, after):
@@ -94,43 +92,59 @@ def subjects(repo, oids):
     return dict(zip(raw[::2], raw[1::2]))
 
 
-def recent_commits(repo, query, offset, after=None, page_size=25):
-    """Search recent branch history and name a branch for each result."""
+def commit_filters(repo):
+    branches = git('for-each-ref', '--format=%(refname:strip=2)', 'refs/heads', repo=repo)
+    authors = git('shortlog', '--summary', '--email', '--branches', '--', repo=repo)
+    return dict(branches=branches.decode('utf-8', 'replace').splitlines(),
+                authors=[line.split('\t', 1)[1] for line in authors.decode('utf-8', 'replace').splitlines() if '\t' in line])
+
+
+def recent_commits(repo, query, offset, after=None, page_size=25, *, branch='', author=''):
+    """Filter by branch reachability and Git author before applying the recent-history limit."""
     query = query.strip()
+    refs = ['--branches']
+    if branch:
+        ref = 'refs/heads/' + branch
+        git('check-ref-format', ref, repo=repo)
+        refs = [ref]
+    if after:
+        refs.extend(['--ancestry-path', f'^{after}'])
+    author_filter = ['--fixed-strings', '--author=' + author] if author else []
+    fmt = '--format=%H%x00%an%x00%aI%x00%s'
+    raw = git('log', '--date-order', '--max-count=1000', '-z', fmt, *author_filter, *refs, '--',
+              repo=repo).decode('utf-8', 'replace').split('\0')
+    entries = list(zip(raw[::4], raw[1::4], raw[2::4], raw[3::4]))
     exact = None
     if query and not any(character.isspace() for character in query):
         try:
             exact = commit(repo, query)
+            if branch:
+                git('merge-base', '--is-ancestor', exact, refs[0], repo=repo)
+            if after and (exact == after or exact not in descendants(repo, after, [exact])):
+                exact = None
         except GitError:
-            pass
-        if exact and after and exact not in descendants(repo, after, [exact]):
             exact = None
-    refs = ['--branches']
-    if after:
-        refs.extend(['--ancestry-path', f'^{after}'])
-    fmt = '--format=%H%x00%an%x00%aI%x00%s'
-    raw = git('log', '--date-order', '--max-count=1000', '-z', fmt, *refs, '--',
-              repo=repo).decode('utf-8', 'replace').split('\0')
-    entries = list(zip(raw[::4], raw[1::4], raw[2::4], raw[3::4]))
     if exact and not any(entry[0] == exact for entry in entries):
-        selected = git('show', '--no-patch', '-z', fmt, exact, '--', repo=repo).decode('utf-8', 'replace').split('\0')
-        entries.append(tuple(selected[:4]))
+        selected = git('log', '--no-walk', '-z', fmt, *author_filter, exact, '--',
+                       repo=repo).decode('utf-8', 'replace').split('\0')
+        if len(selected) >= 4:
+            entries.append(tuple(selected[:4]))
     if not entries:
         return [], None
-    names = git('name-rev', '--name-only', '--refs=refs/heads/*',
-                *(item[0] for item in entries), repo=repo).decode(
-                    'utf-8', 'replace').splitlines()
+    names = [branch] * len(entries) if branch else git(
+        'name-rev', '--name-only', '--refs=refs/heads/*', *(item[0] for item in entries),
+        repo=repo).decode('utf-8', 'replace').splitlines()
     terms = query.casefold().split()
     matches = []
-    for (oid, author, date, subject), name in zip(entries, names):
-        branch = re.split(r'[~^]', name, maxsplit=1)[0].removeprefix('heads/')
-        if branch == 'undefined':
-            branch = ''
-        searchable = ' '.join((oid, author, date, subject, branch)).casefold()
-        item = dict(oid=oid, author=author, date=date, subject=subject, branch=branch)
+    for (oid, name, date, subject), ref in zip(entries, names):
+        label = re.split(r'[~^]', ref, maxsplit=1)[0].removeprefix('heads/')
+        if label == 'undefined':
+            label = ''
+        searchable = ' '.join((name, subject, label)).casefold()
+        item = dict(oid=oid, author=name, date=date, subject=subject, branch=label)
         if oid == exact:
             matches.insert(0, item)
-        elif all(term in searchable for term in terms):
+        elif all(term in searchable or oid.startswith(term) or date.startswith(term) for term in terms):
             matches.append(item)
     end = offset + page_size
     return matches[offset:end], end if end < len(matches) else None

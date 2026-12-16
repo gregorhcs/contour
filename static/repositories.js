@@ -54,7 +54,7 @@ function ready(card, result) {
         picker.dispatchEvent(new Event('change'));
         card.remove();
     };
-    if (empty || (card.hasAttribute('data-select-ready') && !picker.form.elements.base.value && !picker.form.elements.head.value)) {
+    if (empty || (card.hasAttribute('data-select-ready') && !picker.form.querySelector('[name=commits]'))) {
         select();
     } else {
         const use = card.querySelector('[data-retry]');

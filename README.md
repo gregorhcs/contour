@@ -7,16 +7,16 @@ Contour is a Git review workspace with a side-by-side diff and revision-specific
 - [x] Clone a Git server URL into a persistent bare repository and fetch updates.
 - [x] Queue large clones, track progress, choose a size filter and see disk usage.
 - [x] Load Git LFS assets on demand and verify their size and SHA-256.
-- [x] Create a review from a base and descendant head. Append new descendant revisions.
+- [x] Select one or more commits per revision, compute the base and isolate selected changes.
 - [x] Compare any earlier snapshot with a later one in Files and Commits.
-- [x] Browse and search recent commits in New review and Add revision.
+- [x] Search recent commits and combine Git author and branch filters in both pickers.
 - [x] Stack collapsible diffs and find unchanged files by path.
 - [x] Post file and line comments on either side of the comparison. Browse every thread in Comments.
 - [x] Reply at any depth and edit your own messages in place. Hover over **(edited)** for the last edit time.
 - [x] Preview UE 5.8 external actors and Blueprints and discuss individual fields on either revision.
 - [x] Show Open, Addressed and Resolved with a red flag, green check and stacked blue checks.
 - [x] Collapse read comments, grey out read files, and restore archived comments. Each account has its own markers.
-- [x] Join or leave a review, vote, and approve the entire review as a joined reviewer.
+- [x] Join or leave, vote, approve, deny, archive and reopen reviews.
 - [x] Record review events in Activity.
 - [x] Start a persistent local instance using Docker Compose.
 
@@ -32,10 +32,18 @@ Open [Contour](http://localhost:8000), create an account, and choose **Add repos
 
 The container accepts HTTP(S) and explicit `ssh://` URLs. It uses noninteractive Git authentication. For private repositories, supply a read-only Git credential helper or mount a client key and trusted known_hosts in the container user's home at `/home/review/.ssh`. Keep credentials out of URLs. For servers that redirect a repository URL, enter the final clone URL.
 
-1. Choose the cloned repository and use the commit picker for **Base** and **Revision #1**. Commits that descend from Base are highlighted. Search the picker by commit hash or branch name to find a specific commit.
+1. Choose the cloned repository and open **Revision #1**. Select one or more commits. Combine search with **Author** and **Branch** to narrow results. The count opens your selection, including commits hidden by filters. Click **Use commits**, then **Create review**. A blank title uses the last selected commit in Git history.
 2. Open **Files** and use the outline to jump to a file. Choose **All files** in the outline to open unchanged files. Expand a hidden range or use **Show full file** in the header. Click a line on either side, or use **File comment** to comment on the whole file.
 3. Push new commits to your Git server, then choose **Add revision**. The revision picker lists commits that extend the latest revision. Both pickers show local commits immediately and check the remote in the background. **Refresh remote** forces a fresh check.
-4. Sign in as a second user to join, vote and approve the current full review. The previous revision's comments and activity remain available.
+4. Join to vote or approve the entire review. Approval sets your vote to thumbs up. Owners and joined reviewers can deny, archive or reopen a review under **Change state**. Reopening clears approval and retains votes. The home page shows all requesters and states until you filter it.
+
+### How selected commits work
+
+Choose commits on a single line of descent. Contour orders them by ancestry, regardless of click order. Base is the first parent of the earliest commit, or an empty tree for a root commit. Each new revision builds on the prior reviewed snapshot. A merge commit contributes its changes relative to its first parent.
+
+Contour applies just the selected changes in its local bare clone. It keeps original commit IDs for the Commits tab and pins comparison snapshots under `refs/contour/snapshots/`. It never pushes to the source repository. Reviews created before multi-select retain their original comparisons and commit ranges.
+
+If skipped edits overlap a selected change, Contour uses the selected commit's actual version of the affected file. Comparisons spanning that conflict show both file states with a warning and no change highlighting. That file can include edits from skipped commits. Other files retain normal highlighting. Include the missing dependencies in your selection to avoid this ambiguity.
 
 Use **Jira settings** on the home page to set the workspace's Jira organization URL. Titles support inline Markdown. Comments and replies also support blocks such as lists and fenced code. Issue keys outside code and existing links point to the configured Jira organization.
 

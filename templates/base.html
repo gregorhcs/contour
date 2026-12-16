@@ -1,5 +1,4 @@
 <!doctype html>
-{% from 'commit_picker.html' import commit_browser %}
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Git review{% endblock %} · Contour</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='site.css') }}">
@@ -10,12 +9,4 @@
 {% if g.user %}<div class="account"><span>{{ g.user.name }}</span><form action="{{ url_for('logout') }}" method="post"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button class="quiet">Sign out</button></form></div>{% endif %}</header>
 <main>{% for message in get_flashed_messages() %}<p role="status" class="notice">{{ message }}</p>{% endfor %}
 {% block content %}{% endblock %}</main>
-{% if g.user %}
-<dialog id="commit-picker" aria-labelledby="commit-picker-title">
- <header class="picker-header"><h2 id="commit-picker-title">Choose a commit</h2>
-  <form method="dialog"><button aria-label="Close commit picker">Close</button></form>
- </header>
- {{ commit_browser() }}
-</dialog>
-{% endif %}
 </body></html>

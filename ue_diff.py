@@ -294,7 +294,7 @@ def blueprint_sections(snapshots, changed, unchanged):
     return sections, preferred or next(name for name, items in sections.items() if items)
 
 
-def compare(repo, path, sides, inline):
+def compare(repo, path, sides, inline, *, highlight=True):
     snapshots = {side: read(repo, oid, path) for side, oid in sides.items()}
     if not snapshots:
         raise Unsupported('No asset data available')
@@ -311,7 +311,7 @@ def compare(repo, path, sides, inline):
             if len({f.value.compact for f in pair.values()}) == 1:
                 pair = {s: Field(f.group, f.label, str(f.value)) for s, f in pair.items()}
         commented = any((side, key) in inline for side in pair)
-        (unchanged if same and not commented else changed).append((key, pair, same))
+        (unchanged if highlight and same and not commented else changed).append((key, pair, same or not highlight))
 
     def order(row):
         item = next(f for f in row[1].values() if f)

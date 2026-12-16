@@ -80,6 +80,34 @@ class Workflow(unittest.TestCase):
             git('commit', '--allow-empty', '-m', 'Archived snapshot')
             git('tag', 'archive-point')
             git('reset', '--hard', 'HEAD^')
+            git('switch', '-c', 'gaps', 'main')
+            self.base = git('rev-parse', 'HEAD')
+            self.gapped = []
+            def save(message):
+                git('add', '.')
+                git('commit', '-m', message)
+                self.gapped.append(git('rev-parse', 'HEAD'))
+
+            path.write_text('Selected A\n' + context)
+            save('Start selection')
+            git('config', 'user.name', 'Intervening')
+            path.write_text(path.read_text().replace('Context line 12', 'Skipped B'))
+            bp.write_bytes(fixture(True, 4, sections=True))
+            unchanged.write_text('Omitted edit before deletion\n')
+            (work / 'skipped.txt').write_text('Entirely skipped\n')
+            save('Omitted commit')
+            git('config', 'user.name', 'Fixture')
+            path.write_text(path.read_text().replace('Context line 25', 'Selected C'))
+            save('End selection')
+            second.write_text('Selected D\n')
+            save('Add a revision')
+            path.write_text(path.read_text().replace('Skipped B', 'Depends on B'))
+            bp.write_bytes(fixture(True, 8, sections=True))
+            unchanged.unlink()
+            second.write_text('Clean change\n')
+            save('Dependent edit')
+            path.write_text(path.read_text().replace('Depends on B', 'Final edit'))
+            save('Clean follow-up')
             git('switch', 'topic')
             git('clone', '--bare', str(work), str(Path(root) / 'fixture.git'))
             git('--git-dir=' + str(Path(root) / 'fixture.git'), 'update-server-info')
@@ -109,7 +137,7 @@ class Workflow(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             body = response.get_data(as_text=True)
             for text in texts:
-                self.assertIn(text, body)
+                self.assertIn(text, body, f'Missing {text!r} in {route}')
             return body
 
         def patch(client, route, **fields):
@@ -143,9 +171,11 @@ class Workflow(unittest.TestCase):
         self.assertGreater(storage['total'], 0)
         self.assertEqual(storage['mode'], 'Full clone')
         home = page(owner, '/', 'Jira settings', 'Revision #1', 'Search reviews',
-                    '<option value="1" selected>owner</option>', '<option value="open" selected>Open</option>')
+                    'All requesters', 'All states', 'All authors', 'All branches')
+        self.assertNotIn('selected>owner', home)
+        self.assertNotIn('selected>Open', home)
         self.assertNotIn('data-edit-commit', home)
-        self.assertEqual(home.count('data-pick-commit'), 2)
+        self.assertEqual(home.count('data-pick-commit'), 1)
         import re
         repo = re.search(r'<option value="([a-f0-9]+)"', home)[1]
         choices = owner.get(f'/repos/{repo}/commits?q=First+change').json['commits']
@@ -155,21 +185,30 @@ class Workflow(unittest.TestCase):
         self.assertTrue(choices[0]['date'])
         archived_commit = owner.get(f'/repos/{repo}/commits?q=archive-point').json['commits']
         self.assertEqual([item['subject'] for item in archived_commit], ['Archived snapshot'])
-        picker = owner.get(f'/repos/{repo}/commits?base=first').json
-        self.assertEqual(picker['base'], first)
-        self.assertEqual({item['subject'] for item in picker['commits'] if item['ahead_of_base']},
-                         {'Second change'})
+        picker = owner.get(f'/repos/{repo}/commits?filters=1&branch=first').json
+        self.assertEqual({item['subject'] for item in picker['commits']}, {'First change', 'Base'})
+        self.assertIn('gaps', picker['branches'])
+        author = 'Intervening <fixture@example.com>'
+        self.assertIn(author, picker['authors'])
+        filters = dict(author=author, branch='gaps', q='omitted')
+        self.assertEqual([c['subject'] for c in owner.get(f'/repos/{repo}/commits',
+                         query_string=filters).json['commits']], ['Omitted commit'])
+        filters.update(branch='topic', q=self.gapped[1])
+        self.assertFalse(owner.get(f'/repos/{repo}/commits', query_string=filters).json['commits'])
         refreshed = patch(reviewer, f'/repos/{repo}/fetch', force='1')
         self.assertIsNone(refreshed['error'])
         self.assertIsInstance(refreshed['checked'], int)
         post(owner, '/settings/jira', jira_url='https://nightingames.atlassian.net/')
-        url = post(owner, '/reviews', title='**Compare the file** F0-252', repo=repo, base='main', head=first).location
+        url = post(owner, '/reviews', title='**Compare the file** F0-252', repo=repo, commits=[first]).location
         self.assertTrue(url.startswith('/reviews/'))
         first_view = page(owner, url, 'original', 'second snapshot', 'second.txt',
                           f'#1 · {first[:8]} · First change', 'Owners', 'id="revision-dialog"',
                           'File outline', 'Show full file', 'In review for', 'Updated', 'data-gap="1"',
                           '<strong>Compare the file</strong>', 'https://nightingames.atlassian.net/browse/F0-252')
         self.assertNotIn('id="revision-dialog"', page(reviewer, url))
+        with reviewer.session_transaction() as session:
+            for action in ('approve', 'deny', 'archive-review'):
+                self.assertEqual(reviewer.post(url, data=dict(csrf=session['csrf'], action=action)).status_code, 403)
         self.assertNotIn('Another changed file', first_view)
         cached = Path(state.name) / 'repos' / f'{repo}.git' / 'lfs' / 'objects' / digest[:2] / digest[2:4] / digest
         cached.parent.mkdir(parents=True, exist_ok=True)
@@ -198,8 +237,8 @@ class Workflow(unittest.TestCase):
         post(reviewer, url, action='vote', vote='-1')
         page(reviewer, url, 'Approve review')
         post(reviewer, url, action='approve')
-        page(owner, url, 'Approved by reviewer')
-        post(reviewer, url, action='revision', head='topic')
+        page(owner, url, 'Approved by reviewer', 'Thumbs up (1)', 'Thumbs down (0)')
+        post(reviewer, url, action='revision', commits=[candidates[0]['oid']])
         page(owner, url + '?old=1&new=2', 'second snapshot', 'third snapshot', '· Second change')
         page(owner, url, 'Approved by reviewer')
         for side, content in ((1, 'On the left'), (2, 'On the right')):
@@ -244,10 +283,10 @@ class Workflow(unittest.TestCase):
         self.assertIn('data-set-status="open"', plain)
         post(reviewer, url, action='leave')
         page(reviewer, url, 'id="revision-dialog"')
-        fallback = post(reviewer, '/reviews', repo=repo, base='main', head='topic').location
+        fallback = post(reviewer, '/reviews', repo=repo, commits=[candidates[0]['oid']]).location
         page(owner, fallback, '<h1>Second change</h1>')
-        page(owner, '/', 'No matching reviews.')
-        reviewer_home = page(reviewer, '/', 'Second change', '<option value="2" selected>reviewer</option>')
+        self.assertNotIn('View review', page(owner, '/', 'Compare the file', 'Second change'))
+        reviewer_home = page(reviewer, '/?requester=2&state=open', 'Second change', '<option value="2" selected>reviewer</option>')
         self.assertNotIn('<strong>Compare the file</strong>', reviewer_home)
         page(owner, '/?requester=&state=', '<strong>Compare the file</strong>', 'Second change')
         matches = page(owner, f'/?repo={repo}&requester=1&state=approved&q=THE+FILE+F0-252',
@@ -341,6 +380,46 @@ class Workflow(unittest.TestCase):
               comment='Edited again')
         page(owner, url + '?path=z_light.uasset', 'Edited again', 'Third level')
         page(owner, url + '?tab=activity', 'edited a comment on z_light.uasset')
+
+        for action, state_name in [('deny', 'denied'), ('archive-review', 'archived'), ('reopen', 'open')]:
+            post(owner, url, action=action)
+            page(owner, '/?state=' + state_name, 'Compare the file')
+            page(owner, url, f'badge {state_name}')
+        self.assertNotIn('Compare the file', page(owner, '/?state=approved'))
+        a, b, c, d, e, f = self.gapped
+        with owner.session_transaction() as session:
+            for invalid in ([], [a, a], [a, candidates[0]['oid']]):
+                response = owner.post('/reviews', data=dict(csrf=session['csrf'], repo=repo, commits=invalid),
+                                      headers={'Accept': 'application/json'})
+                self.assertEqual(response.status_code, 422)
+        selected = patch(owner, '/reviews', repo=repo, commits=[c, a])['url']
+        html = page(owner, selected + '?full=1', 'Selected A', 'Selected C', 'Context line 12',
+                    '2 commits', self.base[:8], 'End selection')
+        for omitted in ('skipped.txt', 'Skipped B', 'without highlighting'):
+            self.assertNotIn(omitted, html)
+        history = page(owner, selected + '?tab=commits', a[:8], c[:8], 'Start selection')
+        self.assertNotIn('Omitted commit', history)
+        self.assertNotIn(b[:8], history)
+        patch(owner, selected, action='revision', commits=[e, d])
+        conflict = page(owner, selected + '?old=1&new=2', 'without highlighting', 'Depends on B',
+                        'Context line 12', 'data-line="30"')
+        for absent in ('diff-cell add', 'diff-cell delete', 'skipped.txt', '&lt;&lt;&lt;&lt;&lt;&lt;&lt;'):
+            self.assertNotIn(absent, conflict)
+        page(owner, selected + '?old=1&new=2&path=second.txt&fragment=1', 'diff-cell add', 'Clean change')
+        graph = page(owner, selected + '?old=1&new=2&path=z_light.uasset&fragment=1',
+                     'without highlighting', 'data-graph-data', 'File states')
+        self.assertNotIn('data-edit=', graph)
+        deleted = page(owner, selected + '?old=1&new=2&path=stable.txt&fragment=1',
+                       'without highlighting', 'Stable line 20')
+        self.assertNotIn('diff-cell delete', deleted)
+        patch(owner, selected, action='comment', side=2, line=12, old=1, new=2,
+              path='example.txt', comment='Discuss this file state')
+        page(owner, selected + '?old=1&new=2', 'Discuss this file state')
+        patch(owner, selected, action='revision', commits=[f])
+        self.assertNotIn('without highlighting', page(owner, selected + '?old=2&new=3', 'diff-cell add', 'Final edit'))
+        page(owner, selected + '?old=0&new=3', 'without highlighting', 'Final edit')
+        root_review = patch(owner, '/reviews', repo=repo, commits=[self.base])['url']
+        page(owner, root_review, 'Empty repository', 'diff-cell add')
 
 
 if __name__ == '__main__':

@@ -4,7 +4,7 @@
  {% if asset.unchanged and not asset.sections %}
  <a class="quiet" data-asset-context href="{{ url_for('review', review_id=review.id, old=low, new=high, path=path, full=0 if full else 1, all_files=1 if all_files else 0) }}">{{ 'Show changes' if full else 'Show ' ~ asset.unchanged|length ~ ' unchanged' }}</a>
  {% endif %}
- <small>{% if asset.count %}{{ asset.count }} changed {{ 'field' if asset.count == 1 else 'fields' }}{% else %}No changes in decoded fields{% endif %} · Partial UE 5.8 preview{% if asset.skipped %} · {{ asset.skipped }} unreadable {{ 'record' if asset.skipped == 1 else 'records' }} across snapshots{% endif %}</small>
+ <small>{% if path in conflicts %}File states{% elif asset.count %}{{ asset.count }} changed {{ 'field' if asset.count == 1 else 'fields' }}{% else %}No changes in decoded fields{% endif %} · Partial UE 5.8 preview{% if asset.skipped %} · {{ asset.skipped }} unreadable {{ 'record' if asset.skipped == 1 else 'records' }} across snapshots{% endif %}</small>
 </div>
 {% macro asset_rows(rows) %}
 {% for key, pair, same in rows %}

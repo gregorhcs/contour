@@ -15,6 +15,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 import gitrepo
 import lfs
 import repo_import
+import revisions as selection
 import rich_text
 import ue_diff
 
@@ -46,6 +47,10 @@ with sqlite3.connect(DATA / 'review.db', timeout=20) as database:
     database.execute('PRAGMA journal_mode=WAL')
     database.executescript((ROOT / 'schema.sql').read_text(encoding='utf-8-sig'))
     database.execute('BEGIN IMMEDIATE')
+    if not any(column[1] == 'state' for column in database.execute('PRAGMA table_info(reviews)')):
+        database.execute("""ALTER TABLE reviews ADD COLUMN state TEXT NOT NULL DEFAULT 'open'
+                            CHECK(state IN ('open','approved','denied','archived'))""")
+        database.execute("UPDATE reviews SET state='approved' WHERE approved_by IS NOT NULL")
     if not any(column[1] == 'is_task' for column in database.execute('PRAGMA table_info(comments)')):
         database.execute('ALTER TABLE comments ADD COLUMN is_task INTEGER NOT NULL DEFAULT 1 CHECK(is_task IN (0,1))')
     if not any(column[1] == 'asset_key' for column in database.execute('PRAGMA table_info(comments)')):
@@ -199,8 +204,8 @@ def logout():
 def home():
     query = request.args.get('q', '').strip()[:120]
     repo = request.args.get('repo', '')
-    requester = request.args.get('requester', type=int) if 'requester' in request.args else g.user['id']
-    state = request.args.get('state', 'open')
+    requester = request.args.get('requester', type=int)
+    state = request.args.get('state', '')
     repos = sorted(rows('SELECT id,url FROM repos'), key=lambda r: (repo_name(r['url']).casefold(), r['url']))
     requesters = rows('''SELECT id,name FROM users WHERE id=? OR id IN (SELECT owner FROM reviews)
                          ORDER BY name''', g.user['id'])
@@ -208,7 +213,7 @@ def home():
                        FROM reviews JOIN repos ON repos.id=reviews.repo
                        JOIN users ON users.id=reviews.owner
                        WHERE (?='' OR reviews.repo=?) AND (? IS NULL OR reviews.owner=?)
-                         AND (? NOT IN ('open','approved') OR (reviews.approved_by IS NOT NULL)=(?='approved'))
+                         AND (?='' OR reviews.state=?)
                        ORDER BY reviews.id DESC''', repo, repo, requester, requester, state, state)
     if query:
         needle = query.casefold()
@@ -339,29 +344,25 @@ def create_review():
         if not one('SELECT id FROM repos WHERE id=?', repo_id):
             abort(404)
         repo = repo_path(repo_id)
-        base_input = request.form.get('base', '').strip()
-        head_input = request.form.get('head', '').strip()
-        if not base_input or not head_input:
-            raise ValueError('Choose a commit for Base and Revision #1.')
-        base = gitrepo.commit(repo, base_input)
-        head = gitrepo.commit(repo, head_input)
+        revision = selection.build(repo, request.form.getlist('commits'))
+        head = revision.commits[-1]
         title = request.form.get('title', '').strip()
         if len(title) > 120:
             raise ValueError('Keep the title to 120 characters.')
         if not title:
             title = gitrepo.subjects(repo, [head]).get(head, '')[:120].strip() or f'Review {head[:8]}'
-        gitrepo.require_ahead(repo, base, head)
-        for oid in (base, head):
-            gitrepo.git('update-ref', f'refs/contour/snapshots/{oid}', oid, repo=repo)
         with db():
             review_id = db().execute(
                 'INSERT INTO reviews(repo,title,owner) VALUES (?,?,?)',
                 (repo_id, title, g.user['id'])).lastrowid
-            db().executemany('INSERT INTO revisions VALUES (?,?,?)',
-                             [(review_id, 0, base), (review_id, 1, head)])
+            selection.save(db(), repo, review_id, 1, revision)
             event(review_id, 'created the review')
+        if request.accept_mimetypes.best == 'application/json':
+            return jsonify(url=url_for('review', review_id=review_id))
         return redirect(url_for('review', review_id=review_id))
     except ValueError as exc:
+        if request.accept_mimetypes.best == 'application/json':
+            return jsonify(error=str(exc)), 422
         flash(str(exc))
         return redirect(url_for('home'))
 
@@ -372,7 +373,11 @@ def get_review(review_id):
                     LEFT JOIN users ON users.id=approved_by WHERE reviews.id=?''', review_id)
     if not record:
         abort(404)
-    revisions = rows('SELECT * FROM revisions WHERE review=? ORDER BY number', review_id)
+    revisions = rows('''SELECT r.*, COUNT(c.oid) AS count,
+                               COALESCE((SELECT oid FROM revision_commits WHERE review=r.review AND number=r.number
+                                         ORDER BY position DESC LIMIT 1),r.oid) AS source
+                        FROM revisions r LEFT JOIN revision_commits c ON c.review=r.review AND c.number=r.number
+                        WHERE r.review=? GROUP BY r.number ORDER BY r.number''', review_id)
     return record, revisions
 
 
@@ -443,28 +448,20 @@ def pick_commits(repo_id=None, review_id=None):
         record, revisions = get_review(review_id)
         if not can_publish(record, review_owners(record)):
             abort(403)
-        repo_id, after = record['repo'], revisions[-1]['oid']
+        repo_id, after = record['repo'], revisions[-1]['source']
     elif not one('SELECT id FROM repos WHERE id=?', repo_id):
         abort(404)
     try:
         offset = max(0, min(request.args.get('offset', 0, type=int), 1000))
         repo = repo_path(repo_id)
+        branch = request.args.get('branch', '')
+        author = request.args.get('author', '')
         commits, next_offset = gitrepo.recent_commits(
-            repo, request.args.get('q', '')[:160], offset, after)
-        base = None
-        base_input = request.args.get('base', '').strip()
-        if review_id is None and base_input:
-            try:
-                base = gitrepo.commit(repo, base_input)
-            except gitrepo.GitError:
-                pass
-        if base:
-            ahead = gitrepo.descendants(repo, base, [commit['oid'] for commit in commits])
-            for commit in commits:
-                commit['ahead_of_base'] = commit['oid'] in ahead
+            repo, request.args.get('q', '')[:160], offset, after, branch=branch, author=author)
+        filters = gitrepo.commit_filters(repo) if request.args.get('filters') == '1' else {}
     except gitrepo.GitError as exc:
         return jsonify(error=str(exc)), 422
-    return jsonify(commits=commits, next_offset=next_offset, base=base)
+    return jsonify(commits=commits, next_offset=next_offset, **filters)
 
 
 @app.get('/reviews/<int:review_id>/lfs/<int:side>')
@@ -513,6 +510,9 @@ def review(review_id):
     fragment = tab == 'files' and request.args.get('fragment') == '1'
     try:
         low, high, before, after = selected(revisions, request.args)
+        conflicts = {row['path'] for row in rows(
+            'SELECT path FROM revision_conflicts WHERE review=? AND number>? AND number<=?',
+            review_id, low, high)}
         repo = repo_path(record['repo'])
         if tab == 'files':
             changed = gitrepo.files(repo, before, after)
@@ -528,7 +528,7 @@ def review(review_id):
                     if not file_sides:
                         abort(404)
                     paths.insert(0, path)
-                full = full or path not in changed
+                full = full or path not in changed or path in conflicts
                 for comment in visible:
                     if comment['path'] == path:
                         target = comment['asset_key'] or comment['line']
@@ -536,7 +536,7 @@ def review(review_id):
                 if path.lower().endswith('.uasset'):
                     sides = {s: oid for s, oid in ((low, before), (high, after)) if s in file_sides}
                     try:
-                        asset = ue_diff.compare(repo, path, sides, inline)
+                        asset = ue_diff.compare(repo, path, sides, inline, highlight=path not in conflicts)
                     except (ue_diff.Unsupported, gitrepo.GitError) as exc:
                         non_diffable = f'Unreal Engine binary asset. {exc}'
                 else:
@@ -567,10 +567,10 @@ def review(review_id):
                 'SELECT path FROM file_marks WHERE review=? AND user=? AND old=? AND new=?',
                 review_id, current, low, high)}
         elif tab == 'commits':
-            history = gitrepo.commits(repo, before, after)
+            history = selection.history(db(), repo, revisions, low, high)
         elif tab == 'activity':
             activity = rows('SELECT e.*,u.name FROM events e JOIN users u ON u.id=e.user WHERE review=? ORDER BY e.id DESC', review_id)
-        subjects = (gitrepo.subjects(repo, [r['oid'] for r in revisions])
+        subjects = (gitrepo.subjects(repo, [r['source'] for r in revisions])
                     if not fragment and tab in ('files', 'commits') else {})
     except ValueError as exc:
         if fragment:
@@ -580,7 +580,7 @@ def review(review_id):
     return render_template('file_diff.html' if fragment else 'review.html',
                            review=record, revisions=revisions, low=low, high=high,
                            tab=tab, paths=paths, path=path, groups=groups, full=full, inline=inline,
-                           non_diffable=non_diffable, asset=asset, pointers=pointers,
+                           non_diffable=non_diffable, asset=asset, pointers=pointers, conflicts=conflicts,
                            outline=outline if all_files else paths, all_files=all_files, file_sides=file_sides,
                            changed=changed if tab == 'files' else (), gaps=gaps,
                            marked=marked, history=history, activity=activity, members=members,
@@ -616,9 +616,7 @@ def update_review(review_id):
             if not can_publish(record, review_owners(record)):
                 abort(403)
             last = revisions[-1]
-            head = gitrepo.commit(repo, field('head'))
-            gitrepo.require_ahead(repo, last['oid'], head)
-            gitrepo.git('update-ref', f'refs/contour/snapshots/{head}', head, repo=repo)
+            revision = selection.build(repo, request.form.getlist('commits'), last)
             with db():
                 db().execute('BEGIN IMMEDIATE')
                 if not can_publish(record, review_owners(record)):
@@ -627,11 +625,13 @@ def update_review(review_id):
                 if latest['number'] != last['number']:
                     raise ValueError('The review changed. Reload before adding a revision.')
                 number = last['number'] + 1
-                db().execute('INSERT INTO revisions VALUES (?,?,?)', (review_id, number, head))
+                selection.save(db(), repo, review_id, number, revision)
                 db().execute('INSERT OR IGNORE INTO review_owners(review,user) VALUES (?,?)', (review_id, user))
                 event(review_id, f'published {revision_label(number)}')
+            if async_update:
+                return jsonify(url=url_for('review', review_id=review_id))
             return redirect(url_for('review', review_id=review_id))
-        if action in ('join', 'leave', 'approve', 'vote'):
+        if action in ('join', 'leave', 'approve', 'deny', 'archive-review', 'reopen', 'vote'):
             with db():
                 db().execute('BEGIN IMMEDIATE')
                 member = one('SELECT vote FROM members WHERE review=? AND user=?', review_id, user)
@@ -648,11 +648,21 @@ def update_review(review_id):
                         abort(400)
                     db().execute('UPDATE members SET vote=? WHERE review=? AND user=?', (vote, review_id, user))
                     message = {1:'gave a thumbs up', -1:'gave a thumbs down', 0:'cleared their vote'}[vote]
-                elif action == 'approve' and member:
-                    changed = bool(db().execute('UPDATE reviews SET approved_by=? WHERE id=? AND approved_by IS NULL',
-                                                (user, review_id)).rowcount)
-                    message = 'approved the review'
-                elif action in ('vote', 'approve'):
+                elif action in ('approve', 'deny', 'archive-review', 'reopen'):
+                    if not member and (action == 'approve' or user not in review_owners(record)):
+                        abort(403)
+                    state = {'approve':'approved', 'deny':'denied', 'archive-review':'archived', 'reopen':'open'}[action]
+                    prior = one('SELECT state FROM reviews WHERE id=?', review_id)['state']
+                    if action == 'approve' and prior in ('denied', 'archived'):
+                        raise ValueError('Reopen the review before approving it.')
+                    changed = prior != state
+                    if changed:
+                        db().execute('UPDATE reviews SET state=?,approved_by=? WHERE id=?',
+                                     (state, user if state == 'approved' else None, review_id))
+                    if action == 'approve' and changed:
+                        db().execute('UPDATE members SET vote=1 WHERE review=? AND user=?', (review_id, user))
+                    message = ('reopened' if state == 'open' else state) + ' the review'
+                elif action == 'vote':
                     abort(403)
                 else:
                     changed = False
