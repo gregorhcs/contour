@@ -1,4 +1,5 @@
 import {initBlueprints} from './blueprint.js';
+import './repositories.js';
 
 initBlueprints(document);
 

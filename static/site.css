@@ -986,9 +986,27 @@ main {
   margin-bottom:1rem;
 }
 
-.new-review-form > button {
+.review-inputs { display:contents; }
+.review-inputs > button {
   justify-self:start;
 }
+
+.repo-storage { grid-column:1/-1; margin-top:-.25rem; }
+.import-status {
+  display:flex;
+  align-items:center;
+  gap:.5rem;
+  padding:.55rem .7rem;
+  margin-bottom:.75rem;
+  border-radius:5px;
+  background:#edf5fc;
+}
+.import-status > div { flex:1; min-width:0; overflow-wrap:anywhere; }
+.import-status [role=status] { display:block; font-size:.9em; color:var(--muted); }
+.import-status[data-state=failed] { background:#fff3ec; }
+.import-status[data-state=failed] [role=status] { color:#8f3820; }
+.import-status progress { display:block; width:100%; height:.45rem; margin:.4rem 0 .1rem; accent-color:var(--blue); }
+.import-status button { flex-shrink:0; }
 
 .home-content {
   max-width:1100px;

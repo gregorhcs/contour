@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 
 import gitrepo
+import lfs
 from ue_package import MAX_BYTES, Package, Unsupported, Vector, check
 
 
@@ -255,7 +256,12 @@ def read(repo, oid, path):
     if size > MAX_BYTES:
         raise Unsupported('Asset exceeds the 16 MiB preview limit')
     try:
-        return decode(gitrepo.git('cat-file', 'blob', f'{oid}:{path}', repo=repo))
+        data = gitrepo.git('cat-file', 'blob', f'{oid}:{path}', repo=repo)
+        if pointer := lfs.parse(data):
+            if pointer.size > MAX_BYTES:
+                raise Unsupported('Git LFS asset exceeds the 16 MiB preview limit')
+            data = lfs.materialize(repo, pointer).read_bytes()
+        return decode(data)
     except UnicodeError as exc:
         raise Unsupported('Invalid Unreal string data') from exc
 

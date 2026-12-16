@@ -1,10 +1,12 @@
 import functools
+import hashlib
 import http.server
 import json
 import os
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -54,6 +56,10 @@ class Workflow(unittest.TestCase):
             }
             for name, content in binary_files.items():
                 (work / name).write_bytes(content)
+            lfs_asset = b'Synthetic image data'
+            digest = hashlib.sha256(lfs_asset).hexdigest()
+            (work / 'z_large.png').write_text('version https://git-lfs.github.com/spec/v1\n'
+                                             f'oid sha256:{digest}\nsize {len(lfs_asset)}\n')
             git('add', '.')
             git('commit', '-m', 'Base')
             git('switch', '-c', 'topic')
@@ -63,6 +69,7 @@ class Workflow(unittest.TestCase):
             bp.write_bytes(fixture(True, 7, False, sections=True))
             for name, content in binary_files.items():
                 (work / name).write_bytes(content + b'new bytes')
+            (work / 'z_large.png').unlink()
             git('commit', '-am', 'First change')
             first = git('rev-parse', 'HEAD')
             git('branch', 'first')
@@ -81,12 +88,12 @@ class Workflow(unittest.TestCase):
                 thread = threading.Thread(target=server.serve_forever, daemon=True)
                 thread.start()
                 try:
-                    self.workflow(f'http://127.0.0.1:{server.server_port}/fixture.git', first)
+                    self.workflow(f'http://127.0.0.1:{server.server_port}/fixture.git', first, digest, lfs_asset)
                 finally:
                     server.shutdown()
                     thread.join()
 
-    def workflow(self, remote, first):
+    def workflow(self, remote, first, digest, lfs_asset):
         owner, reviewer = app.test_client(), app.test_client()
         self.assertEqual(owner.get('/signup').status_code, 200)
 
@@ -116,8 +123,26 @@ class Workflow(unittest.TestCase):
             client.get('/signup')
             post(client, '/signup', name=user, password='sample-secret')
             client.get('/')
-        post(owner, '/repos', url=remote)
-        home = page(owner, '/', 'Cloned fixture', 'Jira settings', 'Revision #1', 'Search reviews',
+        def wait_import(route, expected):
+            endpoint = '/imports/' + route.split('new_repo=')[1]
+            for _ in range(150):
+                result = owner.get(endpoint).json
+                if result['state'] in ('ready', 'failed'):
+                    break
+                time.sleep(.1)
+            self.assertEqual(result['state'], expected, result)
+            return result
+
+        limited = post(owner, '/repos', url=remote, mode='limit', limit=1)
+        self.assertIn('filtering', wait_import(limited.location, 'failed')['stage'])
+        page(owner, '/', 'Try again', 'Full clone')
+        queued = post(owner, '/repos', url=remote, mode='full')
+        self.assertEqual(post(owner, '/repos', url=remote, mode='full').location, queued.location)
+        result = wait_import(queued.location, 'ready')
+        storage = owner.get(result['storage_url']).json
+        self.assertGreater(storage['total'], 0)
+        self.assertEqual(storage['mode'], 'Full clone')
+        home = page(owner, '/', 'Jira settings', 'Revision #1', 'Search reviews',
                     '<option value="1" selected>owner</option>', '<option value="open" selected>Open</option>')
         self.assertNotIn('data-edit-commit', home)
         self.assertEqual(home.count('data-pick-commit'), 2)
@@ -146,6 +171,15 @@ class Workflow(unittest.TestCase):
                           '<strong>Compare the file</strong>', 'https://nightingames.atlassian.net/browse/F0-252')
         self.assertNotIn('id="revision-dialog"', page(reviewer, url))
         self.assertNotIn('Another changed file', first_view)
+        cached = Path(state.name) / 'repos' / f'{repo}.git' / 'lfs' / 'objects' / digest[:2] / digest[2:4] / digest
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        cached.write_bytes(lfs_asset)
+        page(owner, url + '?fragment=1&path=z_large.png', 'Download Base · LFS')
+        with owner.get(url + '/lfs/0?path=z_large.png') as response:
+            self.assertEqual(response.data, lfs_asset)
+            self.assertIn('attachment', response.headers['Content-Disposition'])
+        self.assertEqual(owner.get(url + '/lfs/1?path=z_large.png').status_code, 404)
+        self.assertEqual(owner.get(url + '/lfs/0?path=example.txt').status_code, 404)
         self.assertNotIn('Context line 10', first_view)
         page(owner, url + '?fragment=1&path=example.txt&gap=1', 'Context line 10', 'data-expanded-gap')
         page(owner, url + '?fragment=1&path=example.txt&gap=2', 'Context line 30')

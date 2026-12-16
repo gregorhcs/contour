@@ -5,6 +5,8 @@ Contour is a Git review workspace with a side-by-side diff and revision-specific
 ## Implementation checklist
 
 - [x] Clone a Git server URL into a persistent bare repository and fetch updates.
+- [x] Queue large clones, track progress, choose a size filter and see disk usage.
+- [x] Load Git LFS assets on demand and verify their size and SHA-256.
 - [x] Create a review from a base and descendant head. Append new descendant revisions.
 - [x] Compare any earlier snapshot with a later one in Files and Commits.
 - [x] Browse and search recent commits in New review and Add revision.
@@ -39,6 +41,24 @@ Use **Jira settings** on the home page to set the workspace's Jira organization 
 
 One Compose volume holds the DB, session key, and clones. This is a shared review space. Anyone with an account can view its cloned code. Set `REVIEW_INVITE_CODE` in `.env` before inviting users. If deploying behind an HTTPS reverse proxy, also set `REVIEW_SECURE_COOKIE=1`.
 
+## Large repositories
+
+Choose **Add repository**. All three modes keep commit history and support later fetches.
+
+| Mode | Initial Git contents |
+| --- | --- |
+| Partial (default) | Commits, trees and files below the chosen threshold, initially 1 MiB. Choose 1–1024 MiB. |
+| Blobless | Commits and trees. Git fetches file contents as needed. |
+| Full clone | All reachable Git objects. Suitable for servers without filtering. |
+
+Partial and blobless clones require server-side Git filtering and access to deferred objects. Contour checks for filter support before cloning. If unsupported, use **Try again** and explicitly select **Full clone**, or enable filtering on the Git server. A full clone can take substantial disk space. Adding an existing URL selects its current clone and preserves its mode and reviews.
+
+You can leave the page while an import runs. The home page shows the current Git stage and a percentage when Git supplies one. The user who started the import can cancel it. A single background worker processes the SQLite queue in order across Gunicorn workers. There is no initial clone deadline. After a container restart an interrupted clone starts again from the beginning. Keep the existing data volume when upgrading. No extra service is needed.
+
+The selected repository shows its allocated disk usage including the LFS cache. Opening files can grow both Git and LFS storage. Keep the remote accessible for missing objects. The cache has no automatic eviction.
+
+The image includes Git LFS. Opening a supported LFS-backed Unreal asset fetches just the versions being compared. For non-previewable LFS files, use the revision-specific download links. LFS authentication must work from inside the container and may require separate HTTPS access even for SSH remotes. Contour checks each object's size and SHA-256 before use. The per-object LFS download timeout is 90 seconds.
+
 ## Unreal Engine 5.8 preview
 
 Open a changed `.uasset` in **Files**. The Linux container reads the two Git blobs on demand using Python. No Unreal installation, export step or project code is required. Only the currently opened file is decoded.
@@ -51,7 +71,7 @@ Open a changed `.uasset` in **Files**. The Linux container reads the two Git blo
 
 This is a partial view of versioned UE 5.8 editor packages (UE5 package version 1018). It does not evaluate graphs, load inherited values, reconstruct world transforms or decode every native struct, container or custom serialization format. A field absent on one side may have been skipped. A preview with zero changes only means the decoded fields match. Use the editor to verify changes outside that scope.
 
-Unsupported assets, Git LFS pointers, malformed packages and blobs above 16 MiB retain file comments. The reader also bounds table sizes, field count and preview text. It never fetches LFS objects. The test suite creates synthetic packages and needs no game content.
+Unsupported assets, unavailable LFS objects, malformed packages and blobs above 16 MiB retain file comments. The reader also bounds table sizes, field count and preview text. The test suite creates synthetic packages and needs no game content.
 
 Run the reader tests and disposable HTTP-clone and review workflow from the current image.
 

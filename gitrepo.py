@@ -26,18 +26,25 @@ def remote_url(value):
     return value
 
 
-def git(*args, repo=None, timeout=30):
-    command = ['git', '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
-               '-c', 'protocol.http.allow=always', '-c', 'protocol.ssh.allow=always',
-               '-c', 'http.followRedirects=false', '-c', 'core.hooksPath=/dev/null',
-               '--no-replace-objects']
+def command(*args, repo=None):
+    argv = ['git', '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
+            '-c', 'protocol.http.allow=always', '-c', 'protocol.ssh.allow=always',
+            '-c', 'http.followRedirects=false', '-c', 'core.hooksPath=/dev/null',
+            '--no-replace-objects']
     if repo is not None:
-        command.append(f'--git-dir={repo}')
+        argv.append(f'--git-dir={repo}')
+    return argv + list(args)
+
+
+def environment():
+    return {**os.environ, 'LC_ALL': 'C', 'GIT_TERMINAL_PROMPT': '0',
+            'GIT_SSH_COMMAND': 'ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no'}
+
+
+def git(*args, repo=None, timeout=30):
     try:
         result = subprocess.run(
-            command + list(args), capture_output=True, timeout=timeout,
-            env={**os.environ, 'GIT_TERMINAL_PROMPT': '0',
-                 'GIT_SSH_COMMAND': 'ssh -o BatchMode=yes -o StrictHostKeyChecking=yes'},
+            command(*args, repo=repo), capture_output=True, timeout=timeout, env=environment(),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise GitError('Git could not finish. Check repository access and try again.') from exc

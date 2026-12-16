@@ -2,7 +2,6 @@ import hmac
 import os
 import re
 import secrets
-import shutil
 import sqlite3
 import time
 import uuid
@@ -10,10 +9,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from flask import Flask, abort, flash, g, jsonify, redirect, render_template, request, session, url_for
+from flask import Flask, abort, flash, g, jsonify, redirect, render_template, request, send_file, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import gitrepo
+import lfs
+import repo_import
 import rich_text
 import ue_diff
 
@@ -35,6 +36,7 @@ if not secret.exists():
 app = Flask(__name__)
 app.add_template_filter(rich_text.plain_title)
 app.add_template_filter(gitrepo.binary_format)
+app.add_template_filter(repo_import.mode_label)
 app.config.update(SECRET_KEY=secret.read_text(), MAX_CONTENT_LENGTH=64_000,
                   SESSION_COOKIE_NAME=os.getenv('REVIEW_COOKIE_NAME', 'session'),
                   SESSION_COOKIE_SAMESITE='Lax', SESSION_COOKIE_HTTPONLY=True,
@@ -211,7 +213,9 @@ def home():
     if query:
         needle = query.casefold()
         reviews = [review for review in reviews if needle in rich_text.plain_title(review['title']).casefold()]
-    return render_template('home.html', repos=repos, reviews=reviews, requesters=requesters, query=query,
+    imports = rows("""SELECT * FROM repo_imports WHERE state IN ('queued','running')
+                      OR (state='failed' AND owner=?) ORDER BY created,rowid""", g.user['id'])
+    return render_template('home.html', repos=repos, imports=imports, reviews=reviews, requesters=requesters, query=query,
                            selected_repo=repo, selected_requester=requester, selected_state=state,
                            new_repo=request.args.get('new_repo', ''), jira_url=jira_origin())
 
@@ -240,28 +244,59 @@ def repo_path(repo_id):
 
 @app.post('/repos')
 def add_repo():
-    repo_id = uuid.uuid4().hex
-    target = repo_path(repo_id)
     try:
         url = gitrepo.remote_url(field('url', 2048))
-        existing = one('SELECT id FROM repos WHERE url=?', url)
-        if existing:
-            return redirect(url_for('home', new_repo=existing['id']))
-        gitrepo.git('clone', '--bare', '--', url, str(target), timeout=120)
+        spec = repo_import.filter_spec(request.form.get('mode', 'limit'), request.form.get('limit', type=int))
         with db():
             db().execute('BEGIN IMMEDIATE')
             existing = one('SELECT id FROM repos WHERE url=?', url)
-            if not existing:
-                db().execute('INSERT INTO repos(id,url,owner) VALUES (?,?,?)', (repo_id, url, g.user['id']))
-        if existing:
-            shutil.rmtree(target, ignore_errors=True)
-            return redirect(url_for('home', new_repo=existing['id']))
-        flash(f'Cloned {repo_name(url)}. You can create a review now.')
-        return redirect(url_for('home', new_repo=repo_id))
+            if existing:
+                return redirect(url_for('home', new_repo=existing['id']))
+            db().execute("DELETE FROM repo_imports WHERE url=? AND state='failed'", (url,))
+            db().execute("""INSERT INTO repo_imports(id,url,owner,filter_spec,state) VALUES (?,?,?,?,'queued')
+                            ON CONFLICT(url) DO NOTHING""", (uuid.uuid4().hex, url, g.user['id'], spec))
+            current = one('SELECT id FROM repo_imports WHERE url=?', url)
+        repo_import.start(DATA)
+        return redirect(url_for('home', new_repo=current['id']))
     except ValueError as exc:
-        shutil.rmtree(target, ignore_errors=True)
         flash(str(exc))
+        return redirect(url_for('home'))
+
+
+@app.get('/imports/<job_id>')
+def import_status(job_id):
+    job = one('SELECT * FROM repo_imports WHERE id=?', job_id)
+    if not job:
+        abort(404)
+    return jsonify(state=job['state'], stage=job['stage'], percent=job['percent'],
+                   commit_url=url_for('pick_commits', repo_id=job_id),
+                   fetch_url=url_for('fetch_repo', repo_id=job_id),
+                   storage_url=url_for('repo_storage', repo_id=job_id))
+
+
+@app.post('/imports/<job_id>/cancel')
+def cancel_import(job_id):
+    with db():
+        db().execute('BEGIN IMMEDIATE')
+        job = one('SELECT * FROM repo_imports WHERE id=?', job_id)
+        if not job or job['owner'] != g.user['id']:
+            abort(403)
+        if job['state'] in ('failed', 'queued'):
+            db().execute('DELETE FROM repo_imports WHERE id=?', (job_id,))
+        elif job['state'] == 'running':
+            db().execute('UPDATE repo_imports SET cancel=1 WHERE id=?', (job_id,))
     return redirect(url_for('home'))
+
+
+@app.get('/repos/<repo_id>/storage')
+def repo_storage(repo_id):
+    row = one('''SELECT repos.id,filter_spec FROM repos LEFT JOIN repo_imports ON repo_imports.id=repos.id
+                 WHERE repos.id=?''', repo_id)
+    if not row:
+        abort(404)
+    path = repo_path(repo_id)
+    return jsonify(mode=repo_import.mode_label(row['filter_spec']), total=repo_import.disk_usage(path),
+                   lfs=repo_import.disk_usage(path / 'lfs'))
 
 
 @app.post('/repos/<repo_id>/fetch')
@@ -432,6 +467,28 @@ def pick_commits(repo_id=None, review_id=None):
     return jsonify(commits=commits, next_offset=next_offset, base=base)
 
 
+@app.get('/reviews/<int:review_id>/lfs/<int:side>')
+def download_lfs(review_id, side):
+    record, revisions = get_review(review_id)
+    if side >= len(revisions):
+        abort(404)
+    path = request.args.get('path', '')
+    repo = repo_path(record['repo'])
+    oid = revisions[side]['oid']
+    try:
+        if not path or not gitrepo.has_file(repo, oid, path):
+            abort(404)
+        pointer = lfs.lookup(repo, oid, path)
+        if not pointer:
+            abort(404)
+        result = send_file(lfs.materialize(repo, pointer), as_attachment=True,
+                           download_name=Path(path).name, mimetype='application/octet-stream')
+        result.headers['X-Content-Type-Options'] = 'nosniff'
+        return result
+    except gitrepo.GitError as exc:
+        return str(exc), 502
+
+
 @app.get('/reviews/<int:review_id>')
 def review(review_id):
     record, revisions = get_review(review_id)
@@ -449,6 +506,7 @@ def review(review_id):
     marked, inline = set(), {}
     outline, file_sides, gaps = [], set(), {}
     non_diffable = None
+    pointers = {}
     asset = None
     all_files = request.args.get('all_files') == '1'
     full = request.args.get('full') == '1'
@@ -483,6 +541,18 @@ def review(review_id):
                         non_diffable = f'Unreal Engine binary asset. {exc}'
                 else:
                     groups, non_diffable = gitrepo.comparison(repo, before, after, path, full)
+                if non_diffable or any(entry and entry[1].startswith('version https://git-lfs.github.com/spec/')
+                                       for _, lines in groups for pair in lines for entry in pair):
+                    for side, oid in ((low, before), (high, after)):
+                        if side in file_sides:
+                            try:
+                                pointer = lfs.lookup(repo, oid, path)
+                            except gitrepo.GitError:
+                                continue
+                            if pointer:
+                                pointers[side] = pointer
+                    if pointers and not non_diffable:
+                        groups, non_diffable = [], 'Git LFS asset'
                 if not full and groups and high in file_sides:
                     gaps = gitrepo.context_gaps(repo, after, path, groups)
                 if 'gap' in request.args:
@@ -510,7 +580,7 @@ def review(review_id):
     return render_template('file_diff.html' if fragment else 'review.html',
                            review=record, revisions=revisions, low=low, high=high,
                            tab=tab, paths=paths, path=path, groups=groups, full=full, inline=inline,
-                           non_diffable=non_diffable, asset=asset,
+                           non_diffable=non_diffable, asset=asset, pointers=pointers,
                            outline=outline if all_files else paths, all_files=all_files, file_sides=file_sides,
                            changed=changed if tab == 'files' else (), gaps=gaps,
                            marked=marked, history=history, activity=activity, members=members,

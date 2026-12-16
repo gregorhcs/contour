@@ -4,15 +4,30 @@
 {% block content %}
 <div class="home-content">
 <section class="card panel new-review"><h2>New review</h2>
+{% for job in imports %}
+<form class="import-status" method="post" action="{{ url_for('cancel_import', job_id=job.id) }}"
+      data-import="{{ job.id }}" data-endpoint="{{ url_for('import_status', job_id=job.id) }}"
+      data-state="{{ job.state }}" data-url="{{ job.url }}" data-filter="{{ job.filter_spec }}"
+      {% if job.id == new_repo %}data-select-ready{% endif %}>
+  <input type="hidden" name="csrf" value="{{ session.csrf }}">
+  <div><strong title="{{ job.url }}">{{ job.url|repo_name }}</strong> <small>{{ job.filter_spec|mode_label }}</small>
+    <span role="status">{{ job.stage }}</span>
+    <progress max="100" aria-label="Clone stage" {% if job.state == 'failed' %}hidden{% endif %}></progress>
+  </div>
+  <button type="button" class="quiet" data-retry {% if job.state != 'failed' %}hidden{% endif %}>Try again</button>
+  {% if job.owner == g.user.id %}<button class="quiet" data-cancel-import>{{ 'Dismiss' if job.state == 'failed' else 'Cancel' }}</button>{% endif %}
+</form>
+{% endfor %}
 <form method="post" action="{{ url_for('create_review') }}" class="new-review-form">
 <input type="hidden" name="csrf" value="{{ session.csrf }}">
 <div class="repository-field"><label>Repository<select name="repo" data-repo-select required>
-{% for repo in repos %}<option value="{{ repo.id }}" title="{{ repo.url }}" data-commit-url="{{ url_for('pick_commits', repo_id=repo.id) }}" data-fetch-url="{{ url_for('fetch_repo', repo_id=repo.id) }}" {% if repo.id == new_repo %}selected{% endif %}>{{ repo.url|repo_name }}</option>
+{% for repo in repos %}<option value="{{ repo.id }}" title="{{ repo.url }}" data-storage-url="{{ url_for('repo_storage', repo_id=repo.id) }}" data-commit-url="{{ url_for('pick_commits', repo_id=repo.id) }}" data-fetch-url="{{ url_for('fetch_repo', repo_id=repo.id) }}" {% if repo.id == new_repo %}selected{% endif %}>{{ repo.url|repo_name }}</option>
 {% else %}<option value="">Add a Git repository</option>{% endfor %}</select></label>
 <button type="button" data-open-dialog="add-repo-dialog" aria-haspopup="dialog">Add repository</button></div>
 <label>Title<input name="title" maxlength="120" placeholder="Defaults to the Revision #1 commit message"></label>
-{% if repos %}{{ commit_field('base', 'Base') }}{{ commit_field('head', 'Revision #1') }}
-<button class="primary">Create review</button>{% endif %}
+<small class="repo-storage" data-storage hidden></small>
+<div class="review-inputs" {% if not repos %}hidden{% endif %}>{{ commit_field('base', 'Base') }}{{ commit_field('head', 'Revision #1') }}
+<button class="primary">Create review</button></div>
 </form></section>
 <div class="reviews-heading"><h1>Reviews</h1><button type="button" class="quiet" data-open-dialog="jira-dialog" aria-haspopup="dialog">Jira settings</button></div>
 <form method="get" class="review-filters card panel" aria-label="Filter reviews">
@@ -32,6 +47,14 @@
 <h2 id="add-repo-title">Add repository</h2>
 <input type="hidden" name="csrf" value="{{ session.csrf }}">
 <label>Git server URL<input name="url" type="url" placeholder="https://git.example.com/team/repo.git" required></label>
+<label>Clone mode<select name="mode">
+  <option value="limit">Partial · defer large files</option>
+  <option value="blobless">Blobless · defer all file contents</option>
+  <option value="full">Full clone</option>
+</select></label>
+<label data-limit>Defer files at or above (MiB)<input name="limit" type="number" min="1" max="1024" value="1" required></label>
+<small data-mode-note>Downloads deferred files when opened. Requires server support for filtering.</small>
+<small>Cloning continues in the background. Git LFS objects are fetched on demand in all modes.</small>
 <div class="actions"><button type="button" data-close-dialog>Cancel</button><button class="primary">Clone repository</button></div>
 </form></dialog>
 <dialog id="jira-dialog" aria-labelledby="jira-title">

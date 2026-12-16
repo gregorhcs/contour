@@ -11,7 +11,9 @@
 {% elif non_diffable %}
 <div class="non-diffable" data-non-diffable>
  <svg aria-hidden="true" class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h8l4 4v14H6zM14 3v5h5m-9 5h4m-4 4h4"/></svg>
- <div><strong>Line diff unavailable</strong><p>{{ non_diffable }}. This format has no text lines to compare.</p></div>
+ <div><strong>Line diff unavailable</strong><p>{{ non_diffable }}. This format has no text lines to compare.</p>
+ {% for side, pointer in pointers.items() %}<a class="quiet" href="{{ url_for('download_lfs', review_id=review.id, side=side, path=path) }}">Download {{ side|revision_label }} · LFS · {{ pointer.size|filesizeformat(true) }}</a>{% endfor %}
+ </div>
 </div>
 {% for (side, key), threads in inline.items() if key is string %}
 {% for c in threads %}<div class="hunk">{{ c.asset_label }}</div>{{ comment(c) }}{% endfor %}
