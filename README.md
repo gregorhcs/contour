@@ -43,8 +43,10 @@ One Compose volume holds the DB, session key, and clones. This is a shared revie
 Open a changed `.uasset` in **Files**. The Linux container reads the two Git blobs on demand using Python. No Unreal installation, export step or project code is required. Only the currently opened file is decoded.
 
 - **External actors** show the actor label, level, class, GUID, component overrides, asset references and saved relative transforms. Hover over compact coordinates for the full values. Missing overrides can mean inherited defaults.
-- **Blueprints** show saved graphs, K2 nodes, variables, class defaults, pin types, defaults and connections as grouped rows. Short IDs distinguish nodes with the same name. The preview ignores node layout and compiler messages.
-- Select **Show unchanged** to inspect other decoded fields. Click either side of a row to start a thread. Comments follow the selected revision, path and field when you change the comparison. They remain available in **Comments**.
+- **Blueprints** separate Components, Variables, Functions, Macros, Event Graph and Defaults. Select a graph, then choose a revision or **Split** for synchronized views. Drag to pan, scroll to zoom, use **Fit** for an overview or **Next change** to focus a changed node. **Expand** opens a larger view. Press Escape to return.
+- Click a node title or pin to discuss that exact revision. Blue markers indicate existing threads. The field rows below the graph use the same comments. **View in diff** in the Comments tab opens the matching graph and revision.
+- The reader uses saved editor positions and adjusts spacing for readability. Layout and compiler messages do not count as changes. Component templates and saved overrides are local to the Blueprint. The preview cannot infer inherited components that are absent from the package.
+- Expand unchanged fields to inspect more context. Click either side of a row to start a thread. Comments follow the selected revision, path and field when you change the comparison.
 
 This is a partial view of versioned UE 5.8 editor packages (UE5 package version 1018). It does not evaluate graphs, load inherited values, reconstruct world transforms or decode every native struct, container or custom serialization format. A field absent on one side may have been skipped. A preview with zero changes only means the decoded fields match. Use the editor to verify changes outside that scope.
 

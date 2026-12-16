@@ -6,6 +6,7 @@ services:
     environment:
       REVIEW_INVITE_CODE: ${REVIEW_INVITE_CODE:-}
       REVIEW_SECURE_COOKIE: ${REVIEW_SECURE_COOKIE:-0}
+      REVIEW_COOKIE_NAME: ${REVIEW_COOKIE_NAME:-session}
     volumes:
       - review-data:/data
     restart: unless-stopped

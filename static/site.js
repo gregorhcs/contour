@@ -1,3 +1,7 @@
+import {initBlueprints} from './blueprint.js';
+
+initBlueprints(document);
+
 function openComment(button) {
     const reply = button.dataset.compose === 'reply';
     const thread = button.closest('.comment');
@@ -31,8 +35,14 @@ function openComment(button) {
     } else {
         label.textContent = line ? 'Comment on line ' + line : 'File comment';
     }
+    form.elements.comment.setAttribute('aria-label', label.textContent);
     form.querySelector('[data-cancel-compose]').addEventListener('click', () => {
         form.remove();
+        const inspector = button.closest('.bp-inspector');
+        if (inspector && !reply && !inspector.querySelector('.comment')) {
+            inspector.querySelector('[data-bp-close]').click();
+            return;
+        }
         button.focus();
     });
     slot.append(form);
@@ -53,6 +63,7 @@ async function loadFile(file, source = file.dataset.url) {
         const response = await fetch(url);
         if (!response.ok || response.redirected) throw new Error();
         file.innerHTML = await response.text();
+        initBlueprints(file);
         file.dataset.loaded = '';
         file.dataset.full = url.searchParams.get('full') || '0';
         file.dataset.url = url.href;

@@ -37,7 +37,7 @@ class Workflow(unittest.TestCase):
             actor = work / 'z_lamp.uasset'
             actor.write_bytes(fixture())
             bp = work / 'z_light.uasset'
-            bp.write_bytes(fixture(True))
+            bp.write_bytes(fixture(True, sections=True))
             binary_files = {
                 'z_asset.uasset': b'old package pointer',
                 'z_photo.jpeg': b'old jpeg pointer',
@@ -52,7 +52,7 @@ class Workflow(unittest.TestCase):
             path.write_text('second snapshot\n' + context.replace('Context line 20', 'Changed line 20'))
             second.write_text('Another changed file\n')
             actor.write_bytes(fixture(number=2))
-            bp.write_bytes(fixture(True, 7, False))
+            bp.write_bytes(fixture(True, 7, False, sections=True))
             for name, content in binary_files.items():
                 (work / name).write_bytes(content + b'new bytes')
             git('commit', '-am', 'First change')
@@ -231,8 +231,9 @@ class Workflow(unittest.TestCase):
         self.assertNotIn('Check the light location', page(owner, url + '?path=z_lamp.uasset'))
         page(owner, url + '?tab=comments', 'Root / RelativeLocation')
         light = page(owner, url + '?fragment=1&path=z_light.uasset',
-                     'Blueprint', 'In · Input', 'int = 7', '← VariableGet')
-        pin = re.search(r'data-asset-key="([a-f0-9]+)"', light)[1]
+                     'Blueprint', 'In · Input', 'int = 7', '← VariableGet', 'data-graph-data',
+                     'Choose functions', 'Choose macros', 'Choose event graph', 'SpotLightComponent')
+        pin = re.search(r'data-asset-key="([a-f0-9]+)"\s+aria-label="Comment on Base · EventGraph / [^"]+ / In · Input"', light)[1]
         post(owner, url, action='comment', side=0, path='z_light.uasset',
              asset_key=pin, comment='Check the original pin')
         page(reviewer, url + '?path=z_light.uasset', 'Check the original pin')

@@ -1,0 +1,337 @@
+// Graph geometry stays in editor coordinates. Each revision has its own nodes
+// and edges, with a shared camera in split mode.
+const $ = (root, selector) => root.querySelector(selector);
+const all = (root, selector) => [...root.querySelectorAll(selector)];
+const el = (tag, cls, text) => {
+    const element = document.createElement(tag);
+    element.className = cls;
+    if (text) element.textContent = text;
+    return element;
+};
+const svg = tag => document.createElementNS('http://www.w3.org/2000/svg', tag);
+const words = name => name.replace(/_/g, ' ').replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+
+function pinColor(kind) {
+    if (kind === 'exec') return '#f4f7fc';
+    if (/bool/.test(kind)) return '#ed525e';
+    if (/real|float|double/.test(kind)) return '#96e763';
+    if (/int|byte/.test(kind)) return '#50e6cf';
+    if (/name|class/.test(kind)) return '#c792ff';
+    if (/string|text/.test(kind)) return '#f381d6';
+    if (/struct/.test(kind)) return '#ffcb57';
+    return '#50bfff';
+}
+
+function nodeStyle(node) {
+    const k = node.kind;
+    if (k === 'EdGraphNode_Comment') return ['note', 'Note', node.title || 'Comment'];
+    if (k === 'Tunnel') return ['entry', 'M', node.pins.some(p => p.output) ? 'Inputs' : 'Outputs'];
+    if (/Event|Input(Key|Action|Axis)/.test(k)) return ['event', '◆', node.title || words(k)];
+    if (/FunctionEntry|FunctionResult|MacroInstance/.test(k)) return ['entry', 'ƒ', node.title || words(k)];
+    if (/Variable/.test(k)) return ['variable', k === 'VariableSet' ? 'SET' : 'GET', node.title || words(k)];
+    if (k === 'IfThenElse') return ['flow', '⑂', 'Branch'];
+    return ['call', 'ƒ', node.title || words(k)];
+}
+
+function graphView(panel, section, data, side, select) {
+    const canvas = $(panel, '.bp-canvas');
+    const edits = new Map();
+    for (const row of all(panel, '[data-modified]')) {
+        const cells = all(row, '.asset-field');
+        edits.set(row.dataset.fieldRow, cells.length === 2 ? 'edited' :
+            (cells[0].closest('.add') ? 'added' : 'removed'));
+    }
+    const notes = new Set(all(panel, '.asset-row .diff-cell:has(.comment) > .asset-field')
+        .map(b => b.dataset.side + ':' + b.dataset.assetKey));
+    const scenes = [];
+    const changes = new Map();
+    const boxes = [];
+    const controls = all(section, '[data-bp-side]');
+    const sides = controls.slice(0, 2).map(b => b.dataset.bpSide);
+    const active = side === 'both' ? sides : [side];
+    canvas.replaceChildren();
+    for (const btn of controls) {
+        btn.setAttribute('aria-pressed', btn.dataset.bpSide === side);
+        btn.disabled = btn.dataset.bpSide !== 'both' && !data[btn.dataset.bpSide];
+    }
+
+    for (const revision of active) {
+        const frame = el('div', 'bp-frame');
+        const label = controls.find(b => b.dataset.bpSide === revision).textContent;
+        const world = el('div', 'bp-world');
+        const wires = svg('svg');
+        world.append(wires);
+        frame.append(world, el('span', 'bp-corner', label));
+        canvas.append(frame);
+        scenes.push({frame, world});
+        const nodes = data[revision];
+        if (!nodes?.length) {
+            frame.append(el('div', 'bp-message', nodes ? 'No saved nodes' : 'Graph absent in ' + label));
+            continue;
+        }
+        const sockets = new Map();
+        const occupied = [];
+        const target = (key, title, cls) => {
+            const button = el('button', cls);
+            button.type = 'button';
+            button.dataset.bpTarget = key;
+            button.title = title;
+            button.setAttribute('aria-label', 'Comment on ' + label + ' · ' + title);
+            if (edits.has(key)) button.classList.add(edits.get(key));
+            if (notes.has(revision + ':' + key)) button.classList.add('has-note');
+            button.onclick = () => select(revision, key);
+            return button;
+        };
+
+        // Preserve the saved layout and separate overlapping HTML cards.
+        for (const n of [...nodes].sort((a,b) => a.y - b.y || a.x - b.x)) {
+            const [style, icon, title] = nodeStyle(n);
+            const card = el('div', 'bp-node ' + style);
+            const head = target(n.key, title + ' · ' + words(n.kind), 'bp-title');
+            head.append(el('b', '', icon), el('span', '', title));
+            card.append(head);
+            const columns = el('div', 'bp-pins');
+            const left = el('div', 'inputs'), right = el('div', 'outputs');
+            columns.append(left, right);
+            card.append(columns);
+            let modified = edits.has(n.key) || n.properties.some(k => edits.has(k));
+            let comments = notes.has(revision + ':' + n.key);
+            for (const pin of n.pins) {
+                modified ||= edits.has(pin.key);
+                comments ||= notes.has(revision + ':' + pin.key);
+                const exec = pin.kind === 'exec';
+                const pinTitle = pin.name + ' · ' + pin.kind + (pin.default ? ' = ' + pin.default : '');
+                const button = target(pin.key, title + ' / ' + pinTitle, 'bp-pin');
+                const dot = el('i', (exec ? 'exec ' : '') + (pin.links.length ? 'wired' : ''));
+                dot.style.setProperty('--pin', pinColor(pin.kind));
+                button.append(dot);
+                if (!exec || !['execute', 'then'].includes(pin.name))
+                    button.append(el('span', '', words(pin.name)));
+                if (pin.default && !pin.output && !pin.links.length && pin.name !== 'self')
+                    button.append(el('code', '', pin.default));
+                (pin.output ? right : left).append(button);
+                sockets.set(pin.key, {dot, pin, card});
+            }
+            if (comments) head.classList.add('has-note');
+            if (modified) card.classList.add(edits.get(n.key) || 'edited');
+            world.append(card);
+            const x = n.x * 1.24, w = card.offsetWidth, h = card.offsetHeight;
+            let y = n.y * 1.24;
+            for (const box of occupied) {
+                if (x + w + 12 > box.x && x < box.x + box.w + 12 && y + h + 12 > box.y)
+                    y = Math.max(y, box.y + box.h + 12);
+            }
+            const box = {x, y, w, h, node:n, card, revision};
+            occupied.push(box);
+            boxes.push(box);
+            if (modified) changes.set(n.key, box);
+            card.style.left = x + 'px';
+            card.style.top = y + 'px';
+        }
+        const origin = world.getBoundingClientRect();
+        for (const socket of sockets.values()) {
+            const rect = socket.dot.getBoundingClientRect();
+            socket.x = rect.left - origin.left + rect.width / 2;
+            socket.y = rect.top - origin.top + rect.height / 2;
+        }
+        for (const {pin, x, y, card} of sockets.values()) {
+            if (!pin.output) continue;
+            for (const key of pin.links) {
+                const end = sockets.get(key);
+                if (!end) continue;
+                const path = svg('path');
+                let route = 'M' + x + ',' + y;
+                if (end.x < x && (card.offsetTop > end.card.offsetTop + end.card.offsetHeight ||
+                                  end.card.offsetTop > card.offsetTop + card.offsetHeight)) {
+                    // Loop around the outside of vertically stacked nodes.
+                    const mid = y < end.y ? (card.offsetTop + card.offsetHeight + end.card.offsetTop) / 2
+                        : (end.card.offsetTop + end.card.offsetHeight + card.offsetTop) / 2;
+                    route += ' h12 q28 0 28 ' + (mid-y)/2 + ' T' + (x+12) + ',' + mid +
+                        ' H' + (end.x-12) + ' q-28 0 -28 ' + (end.y-mid)/2 +
+                        ' T' + (end.x-12) + ',' + end.y + ' h12';
+                } else {
+                    const bend = Math.max(24, Math.min(290, Math.abs(end.x - x) * .55));
+                    route += ' C' + (x+bend) + ',' + y + ' ' + (end.x-bend) + ',' + end.y + ' ' + end.x + ',' + end.y;
+                }
+                path.setAttribute('d', route);
+                path.setAttribute('stroke', pinColor(pin.kind));
+                if (edits.has(pin.key) || edits.has(key)) path.classList.add('changed');
+                wires.append(path);
+            }
+        }
+    }
+
+    let scale = 1, cx = 0, cy = 0, index = -1;
+    const modified = [...changes.values()];
+    $(section, '[data-bp-action="change"]').disabled = !modified.length;
+    function draw() {
+        for (const {frame, world} of scenes) {
+            const x = frame.clientWidth / 2 - cx * scale, y = frame.clientHeight / 2 - cy * scale;
+            world.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + scale + ')';
+            frame.style.backgroundPosition = x + 'px ' + y + 'px';
+            const grid = (scale < .55 ? 80 : 32) * scale + 'px';
+            frame.style.backgroundSize = grid + ' ' + grid;
+        }
+    }
+    function focus(box) {
+        if (!box) return;
+        index = modified.indexOf(box);
+        boxes.forEach(b => b.card.classList.toggle('focused', b.node.key === box.node.key));
+        cx = box.x + box.w / 2;
+        cy = box.y + box.h / 2;
+        scale = Math.min(1.05, scenes[0].frame.clientWidth / (box.w + 90), canvas.clientHeight / (box.h + 60));
+        draw();
+    }
+    function fit(initial = false) {
+        if (!boxes.length || !canvas.clientWidth) return;
+        boxes.forEach(b => b.card.classList.remove('focused'));
+        index = -1;
+        const x = Math.min(...boxes.map(b => b.x)), y = Math.min(...boxes.map(b => b.y));
+        const w = Math.max(...boxes.map(b => b.x + b.w)) - x;
+        const h = Math.max(...boxes.map(b => b.y + b.h)) - y;
+        scale = Math.min(1.15, (scenes[0].frame.clientWidth - 48) / w, (canvas.clientHeight - 80) / h);
+        cx = x + w / 2;
+        cy = y + h / 2;
+        if (initial && scale < .48) focus(modified[0] || boxes[0]);
+        else draw();
+    }
+    function zoom(factor, x=0, y=0) {
+        const next = Math.max(.02, Math.min(2.5, scale * factor));
+        cx += x * (1/scale - 1/next);
+        cy += y * (1/scale - 1/next);
+        scale = next;
+        draw();
+    }
+    let drag;
+    canvas.onpointerdown = e => {
+        if (e.target.closest('button') || e.button !== 0) return;
+        canvas.setPointerCapture(e.pointerId);
+        drag = [e.clientX, e.clientY, cx, cy];
+    };
+    canvas.onpointermove = e => {
+        if (!drag) return;
+        cx = drag[2] - (e.clientX - drag[0]) / scale;
+        cy = drag[3] - (e.clientY - drag[1]) / scale;
+        draw();
+    };
+    canvas.onlostpointercapture = () => { drag = null; };
+    canvas.onwheel = e => {
+        e.preventDefault();
+        const r = e.target.closest('.bp-frame').getBoundingClientRect();
+        zoom(Math.exp(-Math.sign(e.deltaY) * .16), e.clientX-r.left-r.width/2, e.clientY-r.top-r.height/2);
+    };
+    canvas.onkeydown = e => {
+        if (!e.key.startsWith('Arrow')) return;
+        e.preventDefault();
+        cx += (e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0) * 70 / scale;
+        cy += (e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0) * 70 / scale;
+        draw();
+    };
+    fit(true);
+    return {
+        fit, in: () => zoom(1.25), out: () => zoom(.8),
+        change: () => focus(modified[++index % modified.length]),
+        locate(key) {
+            focus(boxes.find(b => b.node.key === key || b.node.properties.includes(key) ||
+                b.node.pins.some(pin => pin.key === key)));
+        }
+    };
+}
+
+function init(root) {
+    let section, panel, graph, side, restore;
+    const sections = all(root, '[data-bp-section]');
+    const tabs = all(root, '[data-section]');
+    const comment = location.hash ? document.getElementById(location.hash.slice(1)) : null;
+    const target = comment && root.contains(comment) && comment.closest('.asset-row');
+    const activate = (group, item, revision) => {
+        restore?.();
+        section = group;
+        for (const s of sections) s.hidden = s !== section;
+        for (const tab of tabs) tab.setAttribute('aria-pressed', tab.dataset.section === section.dataset.bpSection);
+        const picker = $(section, '[data-graph-picker]');
+        if (picker && item) picker.value = item.dataset.bpPanel;
+        panel = item || $(section, '[data-bp-panel]');
+        graph = null;
+        if (!picker) {
+            root.classList.remove('bp-wide');
+            return;
+        }
+        for (const node of all(section, '[data-bp-panel]')) node.hidden = node !== panel;
+        const data = JSON.parse($(panel, '[data-graph-data]').textContent);
+        side = revision === 'both' || data[revision] ? revision : Object.keys(data).at(-1);
+        graph = graphView(panel, section, data, side, select);
+        $(section, '[data-bp-action="wide"]').textContent = root.classList.contains('bp-wide') ? 'Exit' : 'Expand';
+    };
+    function select(revision, key, compose=true) {
+        restore?.();
+        const row = $(panel, '[data-field-row="' + key + '"]');
+        const button = $(row, '[data-side="' + revision + '"]');
+        const placeholder = document.createComment('field');
+        row.replaceWith(placeholder);
+        const dock = $(panel, '[data-bp-dock]');
+        const inspector = dock.closest('.bp-inspector');
+        inspector.hidden = false;
+        $(inspector, 'header strong').textContent = button.getAttribute('aria-label').replace('Comment on ', '');
+        button.parentElement.classList.add('bp-current');
+        dock.append(row);
+        const marks = all(panel, '[data-bp-target="' + key + '"]');
+        marks.forEach(b => b.classList.add('selected'));
+        restore = () => {
+            placeholder.replaceWith(row);
+            button.parentElement.classList.remove('bp-current');
+            inspector.hidden = true;
+            marks.forEach(b => b.classList.remove('selected'));
+            restore = null;
+        };
+        graph.locate(key);
+        if (compose) button.click();
+        inspector.closest('.bp-workspace').scrollIntoView({block:'nearest'});
+    }
+    function expand() {
+        const wide = root.classList.toggle('bp-wide');
+        $(section, '[data-bp-action="wide"]').textContent = wide ? 'Exit' : 'Expand';
+        graph.fit(true);
+    }
+    root.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && root.classList.contains('bp-wide')) expand();
+    });
+    root.addEventListener('click', e => {
+        const button = e.target.closest('button');
+        if (!button) return;
+        const {section: id, bpSide, bpAction} = button.dataset;
+        if (button.hasAttribute('data-bp-close')) {
+            restore?.();
+            graph.fit(true);
+            $(panel, '.bp-canvas').focus({preventScroll:true});
+        }
+        if (id) {
+            const group = sections.find(s => s.dataset.bpSection === id);
+            activate(group, $(group, '[data-bp-panel]:not([hidden])'), side);
+        }
+        if (bpSide) activate(section, panel, bpSide);
+        if (bpAction === 'wide') expand();
+        else if (bpAction) graph[bpAction]();
+    });
+    root.addEventListener('change', e => {
+        if (e.target.matches('[data-graph-picker]'))
+            activate(section, $(section, '[data-bp-panel="' + e.target.value + '"]'), side);
+    });
+    if (target) {
+        const revision = $(comment.closest('.diff-cell'), '.asset-field').dataset.side;
+        activate(target.closest('[data-bp-section]'), target.closest('[data-bp-panel]'), revision);
+        if (graph) select(revision, target.dataset.fieldRow, false);
+        comment.scrollIntoView({block:'nearest'});
+    } else {
+        activate(sections.find(s => !s.hidden));
+    }
+    let width = root.clientWidth;
+    new ResizeObserver(() => {
+        if (width !== root.clientWidth && root.clientWidth) graph?.fit(true);
+        width = root.clientWidth;
+    }).observe(root);
+}
+
+export function initBlueprints(scope) {
+    all(scope, '[data-blueprint]').forEach(init);
+}

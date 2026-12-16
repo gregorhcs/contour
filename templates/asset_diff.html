@@ -1,7 +1,7 @@
 {% from "review_controls.html" import comment with context %}
 <div class="asset-summary">
  <div><span class="asset-kind">{{ asset.kind }}</span> <strong>{{ asset.titles|join(' → ') }}</strong></div>
- {% if asset.unchanged %}
+ {% if asset.unchanged and not asset.sections %}
  <a class="quiet" data-asset-context href="{{ url_for('review', review_id=review.id, old=low, new=high, path=path, full=0 if full else 1, all_files=1 if all_files else 0) }}">{{ 'Show changes' if full else 'Show ' ~ asset.unchanged|length ~ ' unchanged' }}</a>
  {% endif %}
  <small>{% if asset.count %}{{ asset.count }} changed {{ 'field' if asset.count == 1 else 'fields' }}{% else %}No changes in decoded fields{% endif %} · Partial UE 5.8 preview{% if asset.skipped %} · {{ asset.skipped }} unreadable {{ 'record' if asset.skipped == 1 else 'records' }} across snapshots{% endif %}</small>
@@ -10,7 +10,7 @@
 {% for key, pair, same in rows %}
 {% set item = pair.get(low) or pair.get(high) %}
 {% if loop.changed(item.group) %}<div class="asset-group">{{ item.group }}{% if pair.get(high) and pair[high].group != item.group %} → {{ pair[high].group }}{% endif %}</div>{% endif %}
-<div class="diff-row asset-row">
+<div class="diff-row asset-row" data-field-row="{{ key }}" {% if not same %}data-modified{% endif %}>
 {% for side in (low, high) %}
 {% set entry = pair.get(side) %}
 <div class="diff-cell {{ 'empty' if not entry else ('' if same else ('delete' if side == low else 'add')) }}">
@@ -29,8 +29,12 @@
 </div>
 {% endfor %}
 {% endmacro %}
+{% if asset.sections %}
+{% include 'blueprint.html' %}
+{% else %}
 {{ asset_rows(asset.changed) }}
 {% if full and asset.unchanged %}
 <div class="asset-section">Unchanged fields</div>
 {{ asset_rows(asset.unchanged) }}
+{% endif %}
 {% endif %}

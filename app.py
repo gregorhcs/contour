@@ -36,6 +36,7 @@ app = Flask(__name__)
 app.add_template_filter(rich_text.plain_title)
 app.add_template_filter(gitrepo.binary_format)
 app.config.update(SECRET_KEY=secret.read_text(), MAX_CONTENT_LENGTH=64_000,
+                  SESSION_COOKIE_NAME=os.getenv('REVIEW_COOKIE_NAME', 'session'),
                   SESSION_COOKIE_SAMESITE='Lax', SESSION_COOKIE_HTTPONLY=True,
                   SESSION_COOKIE_SECURE=os.getenv('REVIEW_SECURE_COOKIE') == '1')
 
