@@ -1,5 +1,6 @@
 import functools
 import http.server
+import json
 import os
 import subprocess
 import tempfile
@@ -231,12 +232,26 @@ class Workflow(unittest.TestCase):
         self.assertNotIn('Check the light location', page(owner, url + '?path=z_lamp.uasset'))
         page(owner, url + '?tab=comments', 'Root / RelativeLocation')
         light = page(owner, url + '?fragment=1&path=z_light.uasset',
-                     'Blueprint', 'In · Input', 'int = 7', '← VariableGet', 'data-graph-data',
+                     'Blueprint', 'data-graph-data', 'data-bp-side="both" aria-pressed="true"',
                      'Choose functions', 'Choose macros', 'Choose event graph', 'SpotLightComponent')
-        pin = re.search(r'data-asset-key="([a-f0-9]+)"\s+aria-label="Comment on Base · EventGraph / [^"]+ / In · Input"', light)[1]
+        self.assertNotIn('bp-unchanged', light)
+        self.assertNotIn('← VariableGet', light)
+        graphs = [json.loads(data) for data in re.findall(r'data-graph-data>(.*?)</script>', light)]
+        event = next(g for g in graphs if g['0'])
+        pin = event['0'][1]['pins'][0]['key']
+        self.assertEqual(event['0'][0]['pins'][0]['links'], [pin])
+        self.assertEqual(event['2'][1]['pins'][0]['default'], '7')
+        self.assertIn(f'data-edit="{pin}" data-state="edited"', light)
         post(owner, url, action='comment', side=0, path='z_light.uasset',
              asset_key=pin, comment='Check the original pin')
-        page(reviewer, url + '?path=z_light.uasset', 'Check the original pin')
+        light = page(reviewer, url + '?path=z_light.uasset', 'Check the original pin',
+                     f'data-bp-thread="{pin}" data-side="0"', 'In · Input')
+        self.assertEqual(light.count('Check the original pin'), 1)
+        self.assertNotIn('Check the original pin', page(reviewer, url + '?path=z_light.uasset&old=1&new=2'))
+        post(reviewer, url, action='comment', side=1, old=1, new=2, path='z_light.uasset',
+             asset_key=pin, comment='Unchanged pin thread')
+        page(reviewer, url + '?path=z_light.uasset&old=1&new=2', 'Unchanged pin thread',
+             f'data-bp-thread="{pin}" data-side="1"')
         with owner.session_transaction() as session:
             data = dict(csrf=session['csrf'], action='comment', side=0, comment='Invalid',
                         asset_key=pin, path='z_lamp.uasset')

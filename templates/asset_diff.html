@@ -10,7 +10,7 @@
 {% for key, pair, same in rows %}
 {% set item = pair.get(low) or pair.get(high) %}
 {% if loop.changed(item.group) %}<div class="asset-group">{{ item.group }}{% if pair.get(high) and pair[high].group != item.group %} → {{ pair[high].group }}{% endif %}</div>{% endif %}
-<div class="diff-row asset-row" data-field-row="{{ key }}" {% if not same %}data-modified{% endif %}>
+<div class="diff-row asset-row">
 {% for side in (low, high) %}
 {% set entry = pair.get(side) %}
 <div class="diff-cell {{ 'empty' if not entry else ('' if same else ('delete' if side == low else 'add')) }}">

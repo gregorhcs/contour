@@ -33,16 +33,49 @@ function nodeStyle(node) {
     return ['call', 'ƒ', node.title || words(k)];
 }
 
+// A thread has exactly one owner. Also expose pin threads at the other
+// endpoint of the same wire without copying the thread or following hops.
+function discussionIndex(panel, revision, nodes) {
+    const threads = new Map(all(panel, '[data-bp-thread][data-side="' + revision + '"]')
+        .map(block => [block.dataset.bpThread, block]));
+    const titles = new Map([[panel.dataset.bpPanel, 'Graph']]);
+    const groups = new Map();
+    for (const node of nodes) {
+        const title = nodeStyle(node)[2];
+        const own = [node.key, ...node.properties, ...node.pins.map(p => p.key)];
+        const linked = node.pins.flatMap(p => p.links);
+        for (const key of own) {
+            groups.set(key, {own, linked});
+            titles.set(key, title);
+        }
+        for (const pin of node.pins) titles.set(pin.key, title + ' / ' + pin.name);
+    }
+    function lookup(key) {
+        const {own, linked} = groups.get(key) || {own:[key], linked:[]};
+        const related = new Set(linked);
+        for (const id of own) related.delete(id);
+        const blocks = new Map();
+        let direct = 0, total = 0;
+        for (const id of new Set([key, ...own, ...related])) {
+            const block = threads.get(id);
+            if (!block) continue;
+            const label = $(block, '.bp-anchor');
+            label.dataset.label ||= label.textContent;
+            const text = related.has(id) ? 'Connected · ' + titles.get(id) : label.dataset.label;
+            blocks.set(block, text);
+            const count = all(block, ':scope > .comment').length;
+            if (!related.has(id)) direct += count;
+            total += count;
+        }
+        return {blocks, direct, total, title:titles.get(key)};
+    }
+    return {lookup, has:key => threads.has(key)};
+}
+
 function graphView(panel, section, data, side, select) {
     const canvas = $(panel, '.bp-canvas');
-    const edits = new Map();
-    for (const row of all(panel, '[data-modified]')) {
-        const cells = all(row, '.asset-field');
-        edits.set(row.dataset.fieldRow, cells.length === 2 ? 'edited' :
-            (cells[0].closest('.add') ? 'added' : 'removed'));
-    }
-    const notes = new Set(all(panel, '.asset-row .diff-cell:has(.comment) > .asset-field')
-        .map(b => b.dataset.side + ':' + b.dataset.assetKey));
+    const edits = new Map(all(panel, '[data-edit]').map(e => [e.dataset.edit, e.dataset.state]));
+    const discussions = new Map();
     const scenes = [];
     const changes = new Map();
     const boxes = [];
@@ -61,10 +94,22 @@ function graphView(panel, section, data, side, select) {
         const world = el('div', 'bp-world');
         const wires = svg('svg');
         world.append(wires);
-        frame.append(world, el('span', 'bp-corner', label));
+        frame.dataset.revision = revision;
+        frame.append(world);
         canvas.append(frame);
         scenes.push({frame, world});
         const nodes = data[revision];
+        const {lookup, has} = discussionIndex(panel, revision, nodes || []);
+        discussions.set(revision, lookup);
+        const corner = el(nodes ? 'button' : 'span', 'bp-corner', label);
+        if (nodes) {
+            corner.type = 'button';
+            const info = lookup(panel.dataset.bpPanel);
+            if (info.total) corner.append(' · ' + info.total);
+            corner.title = 'Discuss graph on ' + label;
+            corner.onclick = () => select(revision, panel.dataset.bpPanel);
+        }
+        frame.append(corner);
         if (!nodes?.length) {
             frame.append(el('div', 'bp-message', nodes ? 'No saved nodes' : 'Graph absent in ' + label));
             continue;
@@ -78,7 +123,6 @@ function graphView(panel, section, data, side, select) {
             button.title = title;
             button.setAttribute('aria-label', 'Comment on ' + label + ' · ' + title);
             if (edits.has(key)) button.classList.add(edits.get(key));
-            if (notes.has(revision + ':' + key)) button.classList.add('has-note');
             button.onclick = () => select(revision, key);
             return button;
         };
@@ -95,13 +139,20 @@ function graphView(panel, section, data, side, select) {
             columns.append(left, right);
             card.append(columns);
             let modified = edits.has(n.key) || n.properties.some(k => edits.has(k));
-            let comments = notes.has(revision + ':' + n.key);
+            const comments = lookup(n.key);
+            if (comments.total) {
+                const badge = el('span', 'bp-badge' + (comments.direct ? '' : ' linked'), String(comments.total));
+                const description = comments.direct + ' on this node, ' + (comments.total-comments.direct) + ' on connected pins';
+                badge.title = description;
+                head.setAttribute('aria-label', head.getAttribute('aria-label') + ' · ' + description);
+                head.append(badge);
+            }
             for (const pin of n.pins) {
                 modified ||= edits.has(pin.key);
-                comments ||= notes.has(revision + ':' + pin.key);
                 const exec = pin.kind === 'exec';
                 const pinTitle = pin.name + ' · ' + pin.kind + (pin.default ? ' = ' + pin.default : '');
                 const button = target(pin.key, title + ' / ' + pinTitle, 'bp-pin');
+                if (has(pin.key)) button.classList.add('has-note');
                 const dot = el('i', (exec ? 'exec ' : '') + (pin.links.length ? 'wired' : ''));
                 dot.style.setProperty('--pin', pinColor(pin.kind));
                 button.append(dot);
@@ -112,7 +163,9 @@ function graphView(panel, section, data, side, select) {
                 (pin.output ? right : left).append(button);
                 sockets.set(pin.key, {dot, pin, card});
             }
-            if (comments) head.classList.add('has-note');
+            card.onclick = e => {
+                if (!e.target.closest('button')) select(revision, n.key);
+            };
             if (modified) card.classList.add(edits.get(n.key) || 'edited');
             world.append(card);
             const x = n.x * 1.24, w = card.offsetWidth, h = card.offsetHeight;
@@ -168,6 +221,7 @@ function graphView(panel, section, data, side, select) {
         for (const {frame, world} of scenes) {
             const x = frame.clientWidth / 2 - cx * scale, y = frame.clientHeight / 2 - cy * scale;
             world.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + scale + ')';
+            world.style.setProperty('--badge-scale', Math.max(1, Math.min(3, 1/scale)));
             frame.style.backgroundPosition = x + 'px ' + y + 'px';
             const grid = (scale < .55 ? 80 : 32) * scale + 'px';
             frame.style.backgroundSize = grid + ' ' + grid;
@@ -192,7 +246,7 @@ function graphView(panel, section, data, side, select) {
         scale = Math.min(1.15, (scenes[0].frame.clientWidth - 48) / w, (canvas.clientHeight - 80) / h);
         cx = x + w / 2;
         cy = y + h / 2;
-        if (initial && scale < .48) focus(modified[0] || boxes[0]);
+        if (initial && scale < .20) focus(modified[0] || boxes[0]);
         else draw();
     }
     function zoom(factor, x=0, y=0) {
@@ -204,7 +258,7 @@ function graphView(panel, section, data, side, select) {
     }
     let drag;
     canvas.onpointerdown = e => {
-        if (e.target.closest('button') || e.button !== 0) return;
+        if (e.target.closest('button, .bp-node') || e.button !== 0) return;
         canvas.setPointerCapture(e.pointerId);
         drag = [e.clientX, e.clientY, cx, cy];
     };
@@ -231,19 +285,21 @@ function graphView(panel, section, data, side, select) {
     return {
         fit, in: () => zoom(1.25), out: () => zoom(.8),
         change: () => focus(modified[++index % modified.length]),
-        locate(key) {
-            focus(boxes.find(b => b.node.key === key || b.node.properties.includes(key) ||
-                b.node.pins.some(pin => pin.key === key)));
+        discussions,
+        locate(revision, key) {
+            focus(boxes.find(b => b.revision === revision && (b.node.key === key || b.node.properties.includes(key) ||
+                b.node.pins.some(pin => pin.key === key))));
         }
     };
 }
 
 function init(root) {
     let section, panel, graph, side, restore;
+    const drafts = new Map();
     const sections = all(root, '[data-bp-section]');
     const tabs = all(root, '[data-section]');
     const comment = location.hash ? document.getElementById(location.hash.slice(1)) : null;
-    const target = comment && root.contains(comment) && comment.closest('.asset-row');
+    const target = comment && root.contains(comment) && comment.closest('[data-bp-thread], .asset-row');
     const activate = (group, item, revision) => {
         restore?.();
         section = group;
@@ -259,33 +315,48 @@ function init(root) {
         }
         for (const node of all(section, '[data-bp-panel]')) node.hidden = node !== panel;
         const data = JSON.parse($(panel, '[data-graph-data]').textContent);
-        side = revision === 'both' || data[revision] ? revision : Object.keys(data).at(-1);
+        side = data[revision] ? revision : 'both';
         graph = graphView(panel, section, data, side, select);
         $(section, '[data-bp-action="wide"]').textContent = root.classList.contains('bp-wide') ? 'Exit' : 'Expand';
     };
-    function select(revision, key, compose=true) {
+    function select(revision, key) {
         restore?.();
-        const row = $(panel, '[data-field-row="' + key + '"]');
-        const button = $(row, '[data-side="' + revision + '"]');
-        const placeholder = document.createComment('field');
-        row.replaceWith(placeholder);
+        const {title, blocks} = graph.discussions.get(revision)(key);
+        const store = $(panel, '[data-bp-store]');
         const dock = $(panel, '[data-bp-dock]');
         const inspector = dock.closest('.bp-inspector');
         inspector.hidden = false;
-        $(inspector, 'header strong').textContent = button.getAttribute('aria-label').replace('Comment on ', '');
-        button.parentElement.classList.add('bp-current');
-        dock.append(row);
-        const marks = all(panel, '[data-bp-target="' + key + '"]');
+        const label = $(section, '[data-bp-side="' + revision + '"]').textContent + ' · ' + title;
+        $(inspector, 'header strong').textContent = label;
+        for (const [block, anchor] of blocks) {
+            $(block, '.bp-anchor').textContent = anchor;
+            dock.append(block);
+        }
+        // The composer returns focus to its original button on cancel.
+        const draftKey = revision + ':' + key;
+        const {button, slot} = drafts.get(draftKey) || {
+            button: el('button', 'bp-add', '+ Comment'),
+            slot: el('div', 'bp-draft')
+        };
+        button.type = 'button';
+        button.setAttribute('aria-label', 'Comment on ' + label);
+        Object.assign(button.dataset, {compose:'comment', side:revision, assetKey:key});
+        slot.dataset.composerSlot = '';
+        dock.append(button, slot);
+        const marks = all(panel, '[data-revision="' + revision + '"] [data-bp-target="' + key + '"]');
         marks.forEach(b => b.classList.add('selected'));
         restore = () => {
-            placeholder.replaceWith(row);
-            button.parentElement.classList.remove('bp-current');
+            if (slot.childElementCount) drafts.set(draftKey, {button, slot});
+            else drafts.delete(draftKey);
+            store.append(...blocks.keys());
+            dock.replaceChildren();
             inspector.hidden = true;
             marks.forEach(b => b.classList.remove('selected'));
             restore = null;
         };
-        graph.locate(key);
-        if (compose) button.click();
+        graph.locate(revision, key);
+        inspector.scrollTop = 0;
+        if (!blocks.size) button.click();
         inspector.closest('.bp-workspace').scrollIntoView({block:'nearest'});
     }
     function expand() {
@@ -318,9 +389,8 @@ function init(root) {
             activate(section, $(section, '[data-bp-panel="' + e.target.value + '"]'), side);
     });
     if (target) {
-        const revision = $(comment.closest('.diff-cell'), '.asset-field').dataset.side;
-        activate(target.closest('[data-bp-section]'), target.closest('[data-bp-panel]'), revision);
-        if (graph) select(revision, target.dataset.fieldRow, false);
+        activate(target.closest('[data-bp-section]'), target.closest('[data-bp-panel]'));
+        if (graph) select(target.dataset.side, target.dataset.bpThread);
         comment.scrollIntoView({block:'nearest'});
     } else {
         activate(sections.find(s => !s.hidden));
