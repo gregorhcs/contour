@@ -34,29 +34,34 @@
 </div></div>
 {% else %}<span class="state {{ target.status }}" role="img" title="{{ states[target.status] }}" aria-label="{{ states[target.status] }}">{{ icon(target.status) }}</span>{% endif %}
 {% endmacro %}
-{% macro comment(c) %}
-<article class="comment {{ 'is-read' if c.is_read else '' }}" id="comment-{{ c.id }}" data-comment-item>
+{% macro message(c, root=false) %}
 <details {% if not c.is_read %}open{% endif %}>
-<summary><strong>{{ c.name }}</strong><small>{{ timestamp(c.created) }} · {{ c.revision|revision_label }}</small></summary>
-<div class="comment-text">{{ c.body|markdown }}</div>
-{% if tab == 'comments' %}<small>{{ c.path }}{{ ':' ~ c.line if c.line else '' }}{% if c.asset_label %} · {{ c.asset_label }}{% endif %}</small>
+<summary><strong>{{ c.name }}</strong>{% if not root and c.parent %}<a class="reply-parent" href="#reply-{{ c.parent }}" title="Go to parent reply">↩ {{ c.parent_name }}</a>{% endif %}<small>{{ timestamp(c.created) }}{% if root %} · {{ c.revision|revision_label }}{% endif %} <span data-edited title="{{ c.edited|display_time }}" {% if not c.edited %}hidden{% endif %}>(edited)</span></small></summary>
+<div class="comment-text" {% if c.author == g.user.id %}data-source="{{ c.body }}" data-version="{{ c.edited or '' }}"{% endif %}>{{ c.body|markdown }}</div>
+{% if root and tab == 'comments' %}<small>{{ c.path }}{{ ':' ~ c.line if c.line else '' }}{% if c.asset_label %} · {{ c.asset_label }}{% endif %}</small>
 {% if not archived %}<a class="context" href="{{ url_for('review', review_id=review.id, old=(c.revision-1 if c.revision else 0), new=(c.revision or 1), path=c.path, full=1) }}#comment-{{ c.id }}">View in diff</a>{% endif %}
 {% endif %}
 </details>
-<form method="post" class="comment-tools">{{ fields() }}{{ hidden('comment_id', c.id) }}
-{% if archived %}<button name="action" value="archive:0" title="Restore comment" class="black-icon">{{ icon('restore') }} Restore</button>
+<form method="post" class="comment-tools">{{ fields() }}{{ hidden('comment_id', c.id if root else c.comment) }}
+{% if not root %}{{ hidden('reply_id', c.id) }}{% endif %}
+{% if archived %}
+{% if root %}<button name="action" value="archive:0" title="Restore comment" class="black-icon">{{ icon('restore') }} Restore</button>{% endif %}
 {% else %}
-<button type="button" class="quiet" data-compose="reply" data-thread="{{ c.id }}">Reply</button>
-<button name="action" value="archive:1" title="Archive comment" aria-label="Archive comment" class="black-icon">{{ icon('archive') }}</button>
-{% endif %}{{ read_button(c.is_read) }}{{ status_control(c, 'comment') }}</form>
+<button type="button" class="quiet" data-compose="reply">Reply</button>
+{% if c.author == g.user.id %}<button type="button" class="quiet" data-compose="edit">Edit</button>{% endif %}
+{% if root %}<button name="action" value="archive:1" title="Archive comment" aria-label="Archive comment" class="black-icon">{{ icon('archive') }}</button>{% endif %}
+{% endif %}{{ read_button(c.is_read) }}{{ status_control(c, 'comment' if root else 'reply') }}</form>
 <div data-composer-slot></div>
-{% if replies.get(c.id) %}<ol class="replies">{% for reply in replies[c.id] %}
-<li id="reply-{{ reply.id }}" class="reply {{ 'is-read' if reply.is_read else '' }}" data-comment-item>
-<details {% if not reply.is_read %}open{% endif %}><summary><strong>{{ reply.name }}</strong> <small>{{ timestamp(reply.created) }}</small></summary><div class="comment-text">{{ reply.body|markdown }}</div></details>
-<form method="post" class="comment-tools">{{ fields() }}{{ hidden('comment_id', c.id) }}{{ hidden('reply_id', reply.id) }}
-{{ read_button(reply.is_read) }}{{ status_control(reply, 'reply') }}</form>
-</li>
-{% endfor %}</ol>{% endif %}
+{% endmacro %}
+{% macro reply_item(reply, depth=1, collapsed=false) %}
+<li id="reply-{{ reply.id }}" class="reply {{ 'is-read' if reply.is_read else '' }}" data-comment-item
+    data-depth="{{ depth }}" style="--depth:{{ depth }}" {% if collapsed %}hidden{% endif %}>
+{{ message(reply) }}</li>
+{% endmacro %}
+{% macro comment(c) %}
+<article class="comment {{ 'is-read' if c.is_read else '' }}" id="comment-{{ c.id }}" data-comment-item>
+{{ message(c, true) }}
+<ol class="replies">{% for reply, depth, collapsed in replies.get(c.id, ()) %}{{ reply_item(reply, depth, collapsed) }}{% endfor %}</ol>
 </article>
 {% endmacro %}
 {% macro add_comment(side) %}

@@ -10,6 +10,7 @@ Contour is a Git review workspace with a side-by-side diff and revision-specific
 - [x] Browse and search recent commits in New review and Add revision.
 - [x] Stack collapsible diffs and find unchanged files by path.
 - [x] Post file and line comments on either side of the comparison. Browse every thread in Comments.
+- [x] Reply at any depth and edit your own messages in place. Hover over **(edited)** for the last edit time.
 - [x] Preview UE 5.8 external actors and Blueprints and discuss individual fields on either revision.
 - [x] Show Open, Addressed and Resolved with a red flag, green check and stacked blue checks.
 - [x] Collapse read comments, grey out read files, and restore archived comments. Each account has its own markers.

@@ -36,8 +36,12 @@ function nodeStyle(node) {
 // A thread has exactly one owner. Also expose pin threads at the other
 // endpoint of the same wire without copying the thread or following hops.
 function discussionIndex(panel, revision, nodes) {
-    const threads = new Map(all(panel, '[data-bp-thread][data-side="' + revision + '"]')
-        .map(block => [block.dataset.bpThread, block]));
+    const threads = new Map();
+    function refresh() {
+        for (const block of all(panel, '[data-bp-thread][data-side="' + revision + '"]'))
+            threads.set(block.dataset.bpThread, block);
+    }
+    refresh();
     const titles = new Map([[panel.dataset.bpPanel, 'Graph']]);
     const groups = new Map();
     for (const node of nodes) {
@@ -69,13 +73,24 @@ function discussionIndex(panel, revision, nodes) {
         }
         return {blocks, direct, total, title:titles.get(key)};
     }
-    return {lookup, has:key => threads.has(key)};
+    return {lookup, refresh, has:key => threads.has(key)};
+}
+
+function showBadge(head, comments) {
+    if (!comments.total) return;
+    const badge = $(head, '.bp-badge') || el('span', 'bp-badge');
+    badge.classList.toggle('linked', !comments.direct);
+    badge.textContent = comments.total;
+    badge.title = comments.direct + ' on this node, ' + (comments.total-comments.direct) + ' on connected pins';
+    head.setAttribute('aria-label', head.dataset.label + ' · ' + badge.title);
+    head.append(badge);
 }
 
 function graphView(panel, section, data, side, select) {
     const canvas = $(panel, '.bp-canvas');
     const edits = new Map(all(panel, '[data-edit]').map(e => [e.dataset.edit, e.dataset.state]));
     const discussions = new Map();
+    const refresh = new Map();
     const scenes = [];
     const changes = new Map();
     const boxes = [];
@@ -99,13 +114,23 @@ function graphView(panel, section, data, side, select) {
         canvas.append(frame);
         scenes.push({frame, world});
         const nodes = data[revision];
-        const {lookup, has} = discussionIndex(panel, revision, nodes || []);
+        const index = discussionIndex(panel, revision, nodes || []);
+        const {lookup, has} = index;
         discussions.set(revision, lookup);
         const corner = el(nodes ? 'button' : 'span', 'bp-corner', label);
         if (nodes) {
             corner.type = 'button';
-            const info = lookup(panel.dataset.bpPanel);
-            if (info.total) corner.append(' · ' + info.total);
+            const showCount = () => {
+                const info = lookup(panel.dataset.bpPanel);
+                corner.textContent = label + (info.total ? ' · ' + info.total : '');
+            };
+            showCount();
+            refresh.set(revision, () => {
+                index.refresh();
+                showCount();
+                for (const head of all(world, '.bp-title')) showBadge(head, lookup(head.dataset.bpTarget));
+                for (const pin of all(world, '.bp-pin')) pin.classList.toggle('has-note', has(pin.dataset.bpTarget));
+            });
             corner.title = 'Discuss graph on ' + label;
             corner.onclick = () => select(revision, panel.dataset.bpPanel);
         }
@@ -139,14 +164,8 @@ function graphView(panel, section, data, side, select) {
             columns.append(left, right);
             card.append(columns);
             let modified = edits.has(n.key) || n.properties.some(k => edits.has(k));
-            const comments = lookup(n.key);
-            if (comments.total) {
-                const badge = el('span', 'bp-badge' + (comments.direct ? '' : ' linked'), String(comments.total));
-                const description = comments.direct + ' on this node, ' + (comments.total-comments.direct) + ' on connected pins';
-                badge.title = description;
-                head.setAttribute('aria-label', head.getAttribute('aria-label') + ' · ' + description);
-                head.append(badge);
-            }
+            head.dataset.label = head.getAttribute('aria-label');
+            showBadge(head, lookup(n.key));
             for (const pin of n.pins) {
                 modified ||= edits.has(pin.key);
                 const exec = pin.kind === 'exec';
@@ -285,7 +304,7 @@ function graphView(panel, section, data, side, select) {
     return {
         fit, in: () => zoom(1.25), out: () => zoom(.8),
         change: () => focus(modified[++index % modified.length]),
-        discussions,
+        discussions, refresh,
         locate(revision, key) {
             focus(boxes.find(b => b.revision === revision && (b.node.key === key || b.node.properties.includes(key) ||
                 b.node.pins.some(pin => pin.key === key))));
@@ -294,7 +313,7 @@ function graphView(panel, section, data, side, select) {
 }
 
 function init(root) {
-    let section, panel, graph, side, restore;
+    let section, panel, graph, side, restore, syncDock;
     const drafts = new Map();
     const sections = all(root, '[data-bp-section]');
     const tabs = all(root, '[data-section]');
@@ -321,17 +340,13 @@ function init(root) {
     };
     function select(revision, key) {
         restore?.();
-        const {title, blocks} = graph.discussions.get(revision)(key);
+        const lookup = graph.discussions.get(revision);
         const store = $(panel, '[data-bp-store]');
         const dock = $(panel, '[data-bp-dock]');
         const inspector = dock.closest('.bp-inspector');
         inspector.hidden = false;
-        const label = $(section, '[data-bp-side="' + revision + '"]').textContent + ' · ' + title;
+        const label = $(section, '[data-bp-side="' + revision + '"]').textContent + ' · ' + lookup(key).title;
         $(inspector, 'header strong').textContent = label;
-        for (const [block, anchor] of blocks) {
-            $(block, '.bp-anchor').textContent = anchor;
-            dock.append(block);
-        }
         // The composer returns focus to its original button on cancel.
         const draftKey = revision + ':' + key;
         const {button, slot} = drafts.get(draftKey) || {
@@ -343,6 +358,33 @@ function init(root) {
         Object.assign(button.dataset, {compose:'comment', side:revision, assetKey:key});
         slot.dataset.composerSlot = '';
         dock.append(button, slot);
+        let blocks;
+        syncDock = () => {
+            blocks = lookup(key).blocks;
+            for (const [block, anchor] of blocks) {
+                $(block, '.bp-anchor').textContent = anchor;
+                if (block.parentElement !== dock) button.before(block);
+            }
+        };
+        syncDock();
+        if (!drafts.has(draftKey)) {
+            const owner = panel;
+            slot.addEventListener('bp-post', ({detail}) => {
+                let block = $(owner, '[data-bp-thread="' + key + '"][data-side="' + revision + '"]');
+                if (!block) {
+                    block = el('div', '');
+                    Object.assign(block.dataset, {bpThread:key, side:revision});
+                    block.append(el('div', 'bp-anchor', detail.label));
+                    store.append(block);
+                }
+                block.append(detail.saved);
+                drafts.delete(draftKey);
+                if (owner === panel && graph) {
+                    graph.refresh.get(revision)?.();
+                    syncDock?.();
+                }
+            });
+        }
         const marks = all(panel, '[data-revision="' + revision + '"] [data-bp-target="' + key + '"]');
         marks.forEach(b => b.classList.add('selected'));
         restore = () => {
@@ -353,6 +395,7 @@ function init(root) {
             inspector.hidden = true;
             marks.forEach(b => b.classList.remove('selected'));
             restore = null;
+            syncDock = null;
         };
         graph.locate(revision, key);
         inspector.scrollTop = 0;

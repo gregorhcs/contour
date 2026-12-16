@@ -3,12 +3,12 @@ import {initBlueprints} from './blueprint.js';
 initBlueprints(document);
 
 function openComment(button) {
-    const reply = button.dataset.compose === 'reply';
-    const thread = button.closest('.comment');
-    const scope = reply ? thread : button.parentElement;
+    const action = button.dataset.compose;
+    const item = button.closest('[data-comment-item]');
+    const scope = item || button.parentElement;
     const slot = scope.querySelector(':scope > [data-composer-slot]');
     slot.hidden = false;
-    if (reply) thread.querySelector(':scope > details').open = true;
+    if (item) item.querySelector(':scope > details').open = true;
     const existing = slot.querySelector('textarea');
     if (existing) {
         existing.focus();
@@ -21,13 +21,24 @@ function openComment(button) {
         form.elements.path.value = file.dataset.file;
         form.elements.full.value = button.closest('[data-expanded-gap]') ? '1' : file.dataset.full || '0';
     }
-    form.elements.action.value = reply ? 'reply' : 'comment';
-    form.elements.comment_id.value = button.dataset.thread || '';
+    form.elements.action.value = action;
+    if (item) {
+        form.elements.comment_id.value = button.form.elements.comment_id.value;
+        form.elements.reply_id.value = button.form.elements.reply_id?.value || '';
+    }
     form.elements.side.value = side || '';
     form.elements.line.value = line;
     form.elements.asset_key.value = button.dataset.assetKey || '';
     const label = form.querySelector('[data-composer-label]');
-    if (reply) {
+    if (action === 'edit') {
+        const text = item.querySelector(':scope > details > .comment-text');
+        form.classList.add('editing');
+        form.elements.comment.value = text.dataset.source;
+        form.elements.version.value = text.dataset.version;
+        label.textContent = 'Edit comment';
+        form.querySelector('[data-compose-kind]').remove();
+        form.querySelector('[data-post-compose]').textContent = 'Save changes';
+    } else if (action === 'reply') {
         label.textContent = 'Reply';
         form.querySelector('[data-post-compose]').textContent = 'Post reply';
     } else if (button.dataset.assetKey) {
@@ -39,14 +50,115 @@ function openComment(button) {
     form.querySelector('[data-cancel-compose]').addEventListener('click', () => {
         form.remove();
         const inspector = button.closest('.bp-inspector');
-        if (inspector && !reply && !inspector.querySelector('.comment')) {
+        if (inspector && !item && !inspector.querySelector('.comment')) {
             inspector.querySelector('[data-bp-close]').click();
             return;
         }
         button.focus();
     });
+    form.addEventListener('submit', event => {
+        event.preventDefault();
+        saveComment(form, action, item, slot);
+    });
     slot.append(form);
     form.elements.comment.focus();
+}
+
+// Replies are siblings in preorder. A collapsed reply hides its descendants
+// until the next sibling at the same or shallower depth.
+function showReplies(list) {
+    let collapsedAt = Infinity;
+    for (const reply of list.children) {
+        const depth = Number(reply.dataset.depth);
+        reply.hidden = depth > collapsedAt;
+        if (!reply.hidden) collapsedAt = reply.firstElementChild.open ? Infinity : depth;
+    }
+}
+
+const pendingLists = new Set();
+document.addEventListener('toggle', event => {
+    if (!event.target.matches('.reply > details')) return;
+    const list = event.target.closest('.replies');
+    if (pendingLists.has(list)) return;
+    pendingLists.add(list);
+    requestAnimationFrame(() => {
+        pendingLists.delete(list);
+        showReplies(list);
+    });
+}, true);
+
+function insertReply(parent, reply) {
+    const root = parent.closest('.comment');
+    const list = root.querySelector(':scope > .replies');
+    const depth = Number(parent.dataset.depth || 0) + 1;
+    reply.dataset.depth = depth;
+    reply.style.setProperty('--depth', depth);
+    let next = parent === root ? null : parent.nextElementSibling;
+    while (next && Number(next.dataset.depth) >= depth) next = next.nextElementSibling;
+    list.insertBefore(reply, next);
+    // Match the server's unread markers along the new reply's ancestry only.
+    let ancestor = parent;
+    while (ancestor) {
+        setRead(ancestor.querySelector(':scope > .comment-tools [data-read]'), false);
+        if (ancestor === root) break;
+        const level = Number(ancestor.dataset.depth);
+        do { ancestor = ancestor.previousElementSibling; }
+        while (ancestor && Number(ancestor.dataset.depth) >= level);
+        ancestor ||= root;
+    }
+    showReplies(list);
+}
+
+async function saveComment(form, action, item, slot) {
+    if (form.hasAttribute('aria-busy')) return;
+    const data = new FormData(form);
+    form.querySelector('[role=alert]')?.remove();
+    form.setAttribute('aria-busy', 'true');
+    form.inert = true;
+    try {
+        const response = await fetch(location.href, {method:'POST', body:data, headers:{Accept:'application/json'}});
+        if (response.redirected) throw new Error('Sign in again before saving this draft.');
+        const update = await response.json();
+        if (!response.ok) throw new Error(update.error);
+        const time = document.querySelector('.review-times time');
+        if (time) {
+            time.dateTime = update.updated.replace(' ', 'T') + 'Z';
+            time.textContent = update.updated_label;
+        }
+        let saved = item;
+        if (action === 'edit') {
+            const text = item.querySelector(':scope > details > .comment-text');
+            text.innerHTML = update.html;
+            text.dataset.source = update.source;
+            text.dataset.version = update.version || '';
+            const edited = item.querySelector(':scope > details [data-edited]');
+            edited.hidden = !update.edited;
+            edited.title = update.edited;
+        } else {
+            const template = document.createElement('template');
+            template.innerHTML = update.html;
+            saved = template.content.firstElementChild;
+            if (action === 'reply') insertReply(item, saved);
+            else if (slot.classList.contains('bp-draft')) {
+                slot.dispatchEvent(new CustomEvent('bp-post', {detail:{saved, label:update.asset_field}}));
+            } else slot.before(saved);
+        }
+        form.remove();
+        if (saved.isConnected && saved.getClientRects().length) {
+            const summary = saved.querySelector('summary');
+            summary.focus({preventScroll:true});
+            summary.scrollIntoView({block:'nearest'});
+        }
+    } catch (error) {
+        const message = document.createElement('span');
+        message.setAttribute('role', 'alert');
+        message.textContent = error instanceof TypeError || error instanceof SyntaxError
+            ? 'Could not save. Your draft is still here.' : error.message;
+        form.append(message);
+    } finally {
+        form.inert = false;
+        form.removeAttribute('aria-busy');
+    }
 }
 
 async function loadFile(file, source = file.dataset.url) {
@@ -154,6 +266,25 @@ document.addEventListener('beforetoggle', event => {
     menu.style.top = `${anchor.bottom + 58 < innerHeight ? anchor.bottom + 4 : anchor.top - 48}px`;
 }, true);
 
+function setRead(button, read) {
+    const file = button.dataset.read === 'file';
+    const target = button.closest(file ? '[data-file-panel]' : '[data-comment-item]');
+    const label = `${file ? 'Mark file' : 'Mark'} ${read ? 'unread' : 'read'}`;
+    target.classList.toggle(file ? 'file-read' : 'is-read', read);
+    if (file) {
+        button.form.elements.value.value = read ? '0' : '1';
+        if (read) showFile(target, false);
+    } else {
+        button.value = read ? 'read:0' : 'read:1';
+        target.querySelector(':scope > details').open = !read;
+    }
+    button.setAttribute('aria-pressed', String(read));
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    button.querySelector('[data-mark-read]').hidden = !read;
+    button.querySelector('[data-mark-unread]').hidden = read;
+}
+
 document.addEventListener('submit', async event => {
     const button = event.submitter;
     if (!button?.matches('[data-read], [data-set-status]')) return;
@@ -170,24 +301,7 @@ document.addEventListener('submit', async event => {
         if (!response.ok || response.redirected) throw new Error();
         const update = await response.json();
         if (button.hasAttribute('data-read')) {
-            const file = button.dataset.read === 'file';
-            const target = button.closest(file ? '[data-file-panel]' : '[data-comment-item]');
-            const label = `${file ? 'Mark file' : 'Mark'} ${update.read ? 'unread' : 'read'}`;
-            target.classList.toggle(file ? 'file-read' : 'is-read', update.read);
-            if (file) {
-                form.elements.value.value = update.read ? '0' : '1';
-                if (update.read) showFile(target, false);
-            } else {
-                button.value = update.read ? 'read:0' : 'read:1';
-                target.querySelector(':scope > details').open = !update.read;
-                const composer = target.querySelector(':scope > [data-composer-slot]');
-                if (composer) composer.hidden = update.read;
-            }
-            button.setAttribute('aria-pressed', String(update.read));
-            button.setAttribute('aria-label', label);
-            button.title = label;
-            button.querySelector('[data-mark-read]').hidden = !update.read;
-            button.querySelector('[data-mark-unread]').hidden = update.read;
+            setRead(button, update.read);
         } else {
             const menu = button.closest('.task-menu');
             const status = menu.querySelector('[data-status]');

@@ -1,0 +1,2 @@
+{% from "review_controls.html" import comment, reply_item with context %}
+{{ reply_item(message) if is_reply else comment(message) }}

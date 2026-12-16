@@ -51,6 +51,11 @@ with sqlite3.connect(DATA / 'review.db', timeout=20) as database:
         database.execute('ALTER TABLE comments ADD COLUMN asset_label TEXT')
     if not any(column[1] == 'state' for column in database.execute('PRAGMA table_info(comment_replies)')):
         database.execute("ALTER TABLE comment_replies ADD COLUMN state TEXT NOT NULL DEFAULT 'none'")
+    if not any(column[1] == 'parent' for column in database.execute('PRAGMA table_info(comment_replies)')):
+        database.execute('ALTER TABLE comment_replies ADD COLUMN parent INTEGER REFERENCES comment_replies(id)')
+    for table in ('comments', 'comment_replies'):
+        if not any(column[1] == 'edited' for column in database.execute(f'PRAGMA table_info({table})')):
+            database.execute(f'ALTER TABLE {table} ADD COLUMN edited TEXT')
     if any(column[1] == 'name' for column in database.execute('PRAGMA table_info(repos)')):
         database.execute('ALTER TABLE repos DROP COLUMN name')
 
@@ -344,13 +349,44 @@ def selected(revisions, params):
     return low, high, revisions[low]['oid'], revisions[high]['oid']
 
 
-def review_comments(review_id, archived):
+def review_comments(review_id, archived, comment_id=None):
+    where = 'c.id=?' if comment_id else 'COALESCE(m.archived,0)=?'
     return rows('''SELECT c.*,u.name,COALESCE(m.read,0) is_read,
                           CASE WHEN c.is_task THEN c.state ELSE 'none' END AS status
                    FROM comments c JOIN users u ON u.id=c.author
                    LEFT JOIN comment_marks m ON m.comment=c.id AND m.user=?
-                   WHERE c.review=? AND COALESCE(m.archived,0)=? ORDER BY c.id''',
-                g.user['id'], review_id, archived)
+                   WHERE c.review=? AND ''' + where + ' ORDER BY c.id',
+                g.user['id'], review_id, comment_id or archived)
+
+
+def review_replies(review_id, reply_id=None):
+    return rows('''SELECT r.*,u.name,r.state AS status,COALESCE(m.read,0) is_read,p.name parent_name
+                   FROM comment_replies r JOIN users u ON u.id=r.author
+                   JOIN comments c ON c.id=r.comment
+                   LEFT JOIN comment_replies parent ON parent.id=r.parent
+                   LEFT JOIN users p ON p.id=parent.author
+                   LEFT JOIN reply_marks m ON m.reply=r.id AND m.user=?
+                   WHERE c.review=?''' + (' AND r.id=?' if reply_id else '') + ' ORDER BY r.id',
+                g.user['id'], review_id, *([reply_id] if reply_id else []))
+
+
+def thread_replies(messages):
+    # Flat preorder keeps both the template and browser DOM independent of thread depth.
+    children = {}
+    for reply in messages:
+        children.setdefault((reply['comment'], reply['parent']), []).append(reply)
+    threads = {}
+    for (root, parent), siblings in children.items():
+        if parent is not None:
+            continue
+        ordered = threads[root] = []
+        stack = [(r, 1, False) for r in reversed(siblings)]
+        while stack:
+            reply, depth, hidden = stack.pop()
+            ordered.append((reply, depth, hidden))
+            stack.extend((child, depth + 1, hidden or reply['is_read'])
+                         for child in reversed(children.get((root, reply['id']), ())))
+    return threads
 
 
 def review_owners(record):
@@ -408,13 +444,7 @@ def review(review_id):
     member = next((person for person in members if person['user'] == current), None)
     all_comments = review_comments(review_id, int(archived))
     owners = review_owners(record)
-    replies = {}
-    for reply in rows('''SELECT r.*,u.name,r.state AS status,COALESCE(m.read,0) is_read
-                         FROM comment_replies r JOIN users u ON u.id=r.author
-                         JOIN comments c ON c.id=r.comment
-                         LEFT JOIN reply_marks m ON m.reply=r.id AND m.user=?
-                         WHERE c.review=? ORDER BY r.id''', current, review_id):
-        replies.setdefault(reply['comment'], []).append(reply)
+    replies = thread_replies(review_replies(review_id))
     path, groups, paths, history, activity = '', [], [], [], []
     marked, inline = set(), {}
     outline, file_sides, gaps = [], set(), {}
@@ -486,6 +516,20 @@ def review(review_id):
                            marked=marked, history=history, activity=activity, members=members,
                            member=member, comments=all_comments, archived=archived, replies=replies,
                            owners=owners, may_publish=current in owners or member is not None, subjects=subjects)
+
+
+def comment_fragment(record, revisions, comment_id, reply_id=None, asset_field=None):
+    review_id = record['id']
+    archived = request.form.get('archive') == '1'
+    message = (review_replies(review_id, reply_id) if reply_id else
+               review_comments(review_id, archived, comment_id))[0]
+    html = render_template('comment_fragment.html', message=message, is_reply=bool(reply_id),
+                           review=record, owners=review_owners(record), replies={}, archived=archived,
+                           tab=request.form.get('tab', 'files'), path=request.form.get('path', ''),
+                           low=request.form.get('old', 0, type=int),
+                           high=request.form.get('new', len(revisions)-1, type=int),
+                           full=request.form.get('full') == '1', all_files=request.form.get('all_files') == '1')
+    return dict(html=html, asset_field=asset_field)
 
 
 @app.post('/reviews/<int:review_id>')
@@ -595,12 +639,17 @@ def update_review(review_id):
                          int(request.form.get('kind', 'task') == 'task')))
                     anchor = f'comment-{result.lastrowid}'
                     event(review_id, f'commented on {path}')
-        elif action in ('state', 'read', 'archive', 'reply'):
+                    if async_update:
+                        update = comment_fragment(record, revisions, result.lastrowid,
+                                                  asset_field=item.label if asset_key else None)
+        elif action in ('state', 'read', 'archive', 'reply', 'edit'):
             comment = one('SELECT * FROM comments WHERE id=? AND review=?',
                           request.form.get('comment_id', type=int), review_id)
             if not comment:
                 abort(404)
             reply_id = request.form.get('reply_id', type=int)
+            if request.form.get('reply_id') and reply_id is None:
+                abort(400)
             target = comment
             if reply_id is not None:
                 target = one('SELECT * FROM comment_replies WHERE id=? AND comment=?', reply_id, comment['id'])
@@ -621,13 +670,40 @@ def update_review(review_id):
                     label = {'none': 'no task', 'open': 'not addressed', 'addressed': 'addressed', 'resolved': 'approved'}[value]
                     event(review_id, f'changed a comment status to {label}')
                     update = {'state': value}
+                elif action == 'edit':
+                    if target['author'] != user:
+                        abort(403)
+                    body = field('comment', 12000)
+                    table = 'comment_replies' if reply_id else 'comments'
+                    edited = target['edited']
+                    conflict = 'This comment changed elsewhere. Copy your draft and reopen the review.'
+                    if (request.form.get('version') or None) != edited:
+                        raise ValueError(conflict)
+                    if body != target['body']:
+                        edited = datetime.now(timezone.utc).replace(tzinfo=None).isoformat(' ')
+                        result = db().execute(f'UPDATE {table} SET body=?,edited=? WHERE id=? AND edited IS ?',
+                                              (body, edited, target['id'], target['edited']))
+                        if not result.rowcount:
+                            raise ValueError(conflict)
+                        event(review_id, f'edited a comment on {comment["path"]}')
+                    anchor = f'reply-{reply_id}' if reply_id else f'comment-{comment["id"]}'
+                    update = dict(html=markdown(body), source=body, version=edited, edited=display_time(edited))
                 elif action == 'reply':
-                    result = db().execute('INSERT INTO comment_replies(comment,author,body,state) VALUES (?,?,?,?)',
-                                          (comment['id'], user, field('comment', 12000),
+                    result = db().execute('INSERT INTO comment_replies(comment,parent,author,body,state) VALUES (?,?,?,?,?)',
+                                          (comment['id'], reply_id, user, field('comment', 12000),
                                            'open' if request.form.get('kind') == 'task' else 'none'))
                     anchor = f'reply-{result.lastrowid}'
                     db().execute('UPDATE comment_marks SET read=0 WHERE comment=?', (comment['id'],))
+                    if reply_id:
+                        db().execute('''WITH RECURSIVE ancestors(id) AS (
+                                            SELECT ? UNION ALL
+                                            SELECT r.parent FROM comment_replies r JOIN ancestors a ON r.id=a.id
+                                            WHERE r.parent IS NOT NULL)
+                                        UPDATE reply_marks SET read=0 WHERE reply IN (SELECT id FROM ancestors)''',
+                                     (reply_id,))
                     event(review_id, f'replied to a comment on {comment["path"]}')
+                    if async_update:
+                        update = comment_fragment(record, revisions, comment['id'], result.lastrowid)
                 else:
                     if value not in ('0', '1'):
                         abort(400)
@@ -651,6 +727,9 @@ def update_review(review_id):
             return jsonify(error=str(exc)), 422
         flash(str(exc))
     if async_update and update is not None:
+        if action in ('comment', 'reply', 'edit'):
+            updated = one('SELECT created FROM events WHERE review=? ORDER BY id DESC LIMIT 1', review_id)['created']
+            update.update(updated=updated, updated_label=display_time(updated))
         return jsonify(update)
     args = {key: request.form[key] for key in ('tab', 'old', 'new', 'path', 'archive', 'full', 'all_files')
             if request.form.get(key)}

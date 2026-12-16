@@ -918,13 +918,27 @@ main {
   margin:.6rem 0;
 }
 
-.replies li + li {
+.replies > li + li {
   margin-top:.55rem;
 }
 
-.comment > details:not([open]) ~ .replies {
+.replies:empty,.comment > details:not([open]) ~ .replies,
+[data-comment-item] > details:not([open]) ~ [data-composer-slot],
+[data-comment-item]:has(> [data-composer-slot] > .composer) > .comment-tools [data-compose],
+[data-comment-item]:has(> [data-composer-slot] > .editing) > details > .comment-text {
   display:none;
 }
+
+.reply-parent {
+  color:var(--blue);
+  font-size:.85em;
+  text-decoration:none;
+}
+
+.reply-parent:hover { text-decoration:underline; }
+.reply:target { outline:2px solid #6292c0; }
+.composer [role=alert] { color:#a72944; font-size:.9em; }
+.composer[aria-busy] { opacity:.7; }
 
 .comment-text {
   overflow-wrap:anywhere;
@@ -941,6 +955,8 @@ main {
 }
 
 .reply {
+  margin-inline-start:min(18%, calc((var(--depth) - 1) * .9rem));
+  border-inline-start:2px solid var(--line);
   padding:.3rem .5rem;
   border-radius:4px;
   background:#f1f6fc;

@@ -11,11 +11,18 @@ from pathlib import Path
 state = tempfile.TemporaryDirectory()
 os.environ['REVIEW_DATA'] = state.name
 
-from app import app
+from app import app, thread_replies
 from test_ue import fixture
 
 
 class Workflow(unittest.TestCase):
+    def test_deep_thread(self):
+        messages = [dict(id=i, comment=1, parent=i-1 or None, is_read=i == 2) for i in range(1, 2001)]
+        messages.append(dict(id=2001, comment=1, parent=1, is_read=False))
+        ordered = thread_replies(messages)[1]
+        self.assertEqual(ordered[-2][1:], (2000, True))
+        self.assertEqual(ordered[-1][1:], (2, False))
+
     def test_review_from_remote(self):
         with tempfile.TemporaryDirectory() as root:
             work = Path(root) / 'source'
@@ -257,6 +264,49 @@ class Workflow(unittest.TestCase):
                         asset_key=pin, path='z_lamp.uasset')
         self.assertEqual(owner.post(url, data=data).status_code, 400)
         self.assertEqual(owner.post(url, data=dict(data, asset_key=key, line=1)).status_code, 400)
+
+        # Async writes return just the new item, including tools for its exact parent.
+        added = patch(reviewer, url, action='comment', side=0, path='z_light.uasset',
+                      asset_key=pin, comment='New pin **note**', kind='comment')
+        self.assertIn('<strong>note</strong>', added['html'])
+        self.assertEqual(added['asset_field'], 'In · Input')
+        self.assertNotIn('<html', added['html'])
+        root = int(re.search(r'id="comment-(\d+)"', added['html'])[1])
+        first = patch(owner, url, action='reply', comment_id=root, comment='First child')
+        parent = int(re.search(r'id="reply-(\d+)"', first['html'])[1])
+        patch(owner, url, action='reply', comment_id=root, comment='Sibling')
+        patch(owner, url, action='read:1', comment_id=root, reply_id=parent)
+        patch(owner, url, action='read:1', comment_id=root)
+        nested = patch(reviewer, url, action='reply', comment_id=root, reply_id=parent, comment='Nested')
+        self.assertIn(f'href="#reply-{parent}"', nested['html'])
+        self.assertIn('title="No task"', nested['html'])
+        child = int(re.search(r'id="reply-(\d+)"', nested['html'])[1])
+        patch(owner, url, action='reply', comment_id=root, reply_id=child, comment='Third level')
+        edit = patch(reviewer, url, action='edit', comment_id=root, reply_id=child,
+                     comment='**Revised** F0-255 <script>bad()</script>')
+        self.assertTrue(edit['edited'])
+        self.assertIn('<strong>Revised</strong>', edit['html'])
+        self.assertIn('/browse/F0-255', edit['html'])
+        self.assertNotIn('<script>', edit['html'])
+        patch(reviewer, url, action='edit', comment_id=root, comment='Edited root')
+        with owner.session_transaction() as session:
+            data = dict(csrf=session['csrf'], comment_id=root, action='edit', comment='Wrong author')
+        self.assertEqual(owner.post(url, data=data).status_code, 403)
+        self.assertEqual(owner.post(url, data=dict(data, reply_id=child)).status_code, 403)
+        self.assertEqual(owner.post(url, data=dict(data, action='reply', reply_id=1)).status_code, 404)
+        with reviewer.session_transaction() as session:
+            data.update(csrf=session['csrf'], reply_id=child)
+        for invalid in (data, dict(data, version=edit['version'], comment='   ')):
+            self.assertEqual(reviewer.post(url, data=invalid, headers={'Accept':'application/json'}).status_code, 422)
+        html = page(owner, url + '?tab=comments', 'Edited root', 'data-depth="3"', '(edited)')
+        branch = html.split(f'id="comment-{root}"', 1)[1].split('</article>', 1)[0]
+        self.assertLess(branch.index('Third level'), branch.index('Sibling'))
+        self.assertNotIn('is-read', branch)
+        self.assertIn('<strong>Revised</strong>', branch)
+        patch(reviewer, url, action='edit', comment_id=root, reply_id=child, version=edit['version'],
+              comment='Edited again')
+        page(owner, url + '?path=z_light.uasset', 'Edited again', 'Third level')
+        page(owner, url + '?tab=activity', 'edited a comment on z_light.uasset')
 
 
 if __name__ == '__main__':
