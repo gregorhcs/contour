@@ -24,7 +24,9 @@ function pinColor(kind) {
 
 function nodeStyle(node) {
     const k = node.kind;
-    if (k === 'EdGraphNode_Comment') return ['note', 'Note', node.title || 'Comment'];
+    if (k === 'EdGraphNode_Comment' || k === 'Comment') return ['note', 'Note', node.title || 'Comment'];
+    if (k === 'MaterialOutput') return ['entry', '◆', 'Material Output'];
+    if (node.details && /Parameter/.test(k)) return ['variable', 'P', node.title || words(k)];
     if (k === 'Tunnel') return ['entry', 'M', node.pins.some(p => p.output) ? 'Inputs' : 'Outputs'];
     if (/Event|Input(Key|Action|Axis)/.test(k)) return ['event', '◆', node.title || words(k)];
     if (/FunctionEntry|FunctionResult|MacroInstance/.test(k)) return ['entry', 'ƒ', node.title || words(k)];
@@ -53,6 +55,8 @@ function discussionIndex(panel, revision, nodes) {
             titles.set(key, title);
         }
         for (const pin of node.pins) titles.set(pin.key, title + ' / ' + pin.name);
+        for (const detail of node.details || [])
+            titles.set(detail.key, title + ' / ' + detail.name + ' = ' + detail.value);
     }
     function lookup(key) {
         const {own, linked} = groups.get(key) || {own:[key], linked:[]};
@@ -159,6 +163,11 @@ function graphView(panel, section, data, side, select) {
             const head = target(n.key, title + ' · ' + words(n.kind), 'bp-title');
             head.append(el('b', '', icon), el('span', '', title));
             card.append(head);
+            for (const detail of n.details || []) {
+                const button = target(detail.key, title + ' · ' + detail.name + ' = ' + detail.value, 'bp-detail');
+                button.append(el('span', '', words(detail.name)), el('code', '', detail.value || '“”'));
+                card.append(button);
+            }
             const columns = el('div', 'bp-pins');
             const left = el('div', 'inputs'), right = el('div', 'outputs');
             columns.append(left, right);
@@ -176,7 +185,7 @@ function graphView(panel, section, data, side, select) {
                 dot.style.setProperty('--pin', pinColor(pin.kind));
                 button.append(dot);
                 if (!exec || !['execute', 'then'].includes(pin.name))
-                    button.append(el('span', '', words(pin.name)));
+                    button.append(el('span', '', words(pin.name) + (/^[RGBA]+$/.test(pin.kind) ? ' · ' + pin.kind : '')));
                 if (pin.default && !pin.output && !pin.links.length && pin.name !== 'self')
                     button.append(el('code', '', pin.default));
                 (pin.output ? right : left).append(button);

@@ -15,10 +15,11 @@ def string(s):
     return integer(len(s) + 1) + s.encode('ascii') + b'\0'
 
 
-def fixture(blueprint=False, number=1, connected=True, sections=False):
+def fixture(blueprint=False, number=1, connected=True, sections=False, *, asset=None, reverse=False):
     names = ['None']
     imports = []
     exports = []
+    registry = soft = b''
 
     def name(s):
         if s not in names:
@@ -37,6 +38,12 @@ def fixture(blueprint=False, number=1, connected=True, sections=False):
         return (name(key) + name('StructProperty') + integer(1) + name(kind) +
                 integer(0) + integer(len(value)) + b'\x08' + value)
 
+    def tag(key, types, value):
+        types = types.split()
+        tree = b''.join(name(t) + integer(2 if t == 'MapProperty' else
+                                        int(t in ('ArrayProperty', 'StructProperty'))) for t in types)
+        return name(key) + tree + integer(len(value)) + b'\0' + value
+
     def pin(owner, label, direction, other):
         def ref(i):
             return integer(i) + integer(i) * 4
@@ -48,7 +55,67 @@ def fixture(blueprint=False, number=1, connected=True, sections=False):
                 bytes(4) + bytes([direction]) + pin_type + string(str(number)) +
                 bytes(8) + empty_text + links + bytes(4) + integer(1) * 2 + bytes(20))
 
-    if blueprint:
+    if asset == 'material':
+        path = '/Game/M_Test'
+        add('Material', 0, 'M_Test', tag('BlendMode', 'NameProperty', name('Opaque')))
+        src, dest = (4, 3) if reverse else (3, 4)
+
+        def wire(index):
+            return integer(index) + integer(0 if index else -1) + name('None') + bytes(20)
+
+        add('MaterialEditorOnlyData', 1, 'Editor', native('Roughness', 'ScalarMaterialInput',
+                                                       wire(dest) + bytes(8)))
+        add('MaterialExpressionScalarParameter', 1, 'Scalar',
+            native('MaterialExpressionGuid', 'Guid', integer(1) * 4) +
+            tag('MaterialExpressionEditorX', 'IntProperty', integer(-400 if reverse else -300)) +
+            tag('ParameterName', 'NameProperty', name('Intensity')) +
+            tag('DefaultValue', 'FloatProperty', pack('<f', number)))
+        add('MaterialExpressionMultiply', 1, 'Multiply',
+            native('MaterialExpressionGuid', 'Guid', integer(2) * 4) +
+            native('A', 'ExpressionInput', wire(src if connected else 0)))
+        if reverse:
+            exports[2:] = reversed(exports[2:])
+    elif asset == 'instance':
+        path = '/Game/MI_Test'
+
+        def parameter(layer, value):
+            info = (tag('Name', 'NameProperty', name('Tint')) +
+                    tag('Association', 'NameProperty', name('LayerParameter')) +
+                    tag('Index', 'IntProperty', integer(layer)) + name('None'))
+            return (tag('ParameterInfo', 'StructProperty MaterialParameterInfo', info) +
+                    native('ParameterValue', 'LinearColor', pack('<4f', value, 0, 0, 1)) + name('None'))
+
+        params = [parameter(0, number), parameter(1, 5)]
+        if reverse:
+            params.reverse()
+        add('MaterialInstanceConstant', 0, 'MI_Test',
+            tag('Parent', 'ObjectProperty', integer(imp('M_Test'))) +
+            tag('VectorParameterValues', 'ArrayProperty StructProperty VectorParameterValue',
+                integer(2) + b''.join(params)))
+    elif asset == 'collection':
+        path = '/Game/MPC_Test'
+        parameter = (tag('ParameterName', 'NameProperty', name('Intensity' if reverse else 'Light')) +
+                     native('Id', 'Guid', integer(1) * 4) + tag('DefaultValue', 'FloatProperty', pack('<f', 1)) +
+                     name('None'))
+        add('MaterialParameterCollection', 0, 'MPC_Test',
+            tag('ScalarParameters', 'ArrayProperty StructProperty CollectionScalarParameter',
+                integer(1) + parameter))
+    elif asset == 'data':
+        path = '/Game/Settings'
+        registry = (bytes(8) + integer(1) + string('Settings') + string('/Script/Game.Rules') +
+                    integer(1) + string('NativeClass') + string("/Script/CoreUObject.Class'/Script/Game.Rules'"))
+        soft = name('/Game/Items/Sword') + name('Sword') + string('')
+        entries = [name('Health') + integer(number), name('Gold') + integer(10)]
+        if reverse:
+            entries.reverse()
+        add('Rules', 0, 'Settings',
+            tag('Stats', 'MapProperty NameProperty IntProperty', bytes(4) + integer(2) + b''.join(entries)) +
+            tag('Items', 'ArrayProperty StructProperty Item', integer(1) +
+                tag('Mesh', 'SoftObjectProperty', integer(0)) + name('None')) +
+            tag('Unknown', 'ArrayProperty IntProperty', integer(999999)) +
+            tag('Speed', 'IntProperty', integer(42)))
+        add('Rule', 1, 'Spawn', tag('Delay', 'IntProperty', integer(3)))
+    elif blueprint:
         path = '/Game/Blueprints/BP_Light'
         def graph_table(key, index):
             return (name(key) + name('ArrayProperty') + integer(1) + name('ObjectProperty') +
@@ -75,24 +142,72 @@ def fixture(blueprint=False, number=1, connected=True, sections=False):
     def summary(header_size, name_offset, import_offset, export_offset):
         return (pack('<Iiiiii', 0x9E2A83C1, -9, 864, 522, 1018, 0) + bytes(20) +
                 integer(header_size) + integer(0) + string(path) + integer(0) +
-                integer(len(names)) + integer(name_offset) + bytes(20) +
-                pack('<4i', len(exports), export_offset, len(imports), import_offset))
+                integer(len(names)) + integer(name_offset) + integer(bool(soft)) + integer(import_offset - len(soft)) +
+                bytes(12) + pack('<4i', len(exports), export_offset, len(imports), import_offset) +
+                (bytes(64 + 4 + 2 * 14 + 16) + integer(header_size - len(registry)) if registry else b''))
 
     name_table = b''.join(string(s) + bytes(4) for s in names)
     name_at = len(summary(0, 0, 0, 0))
-    import_at = name_at + len(name_table)
+    import_at = name_at + len(name_table) + len(soft)
     export_at = import_at + 40 * len(imports)
-    header = export_at + 112 * len(exports)
+    header = export_at + 112 * len(exports) + len(registry)
     data = table = b''
     for cls, outer, title, props, tail in exports:
         table += (pack('<4i', cls, 0, 0, outer) + title + bytes(4) +
                   pack('<qq', len(props + tail), header + len(data)) + bytes(52) +
                   pack('<qq', 0, len(props)))
         data += props + tail
-    return summary(header, name_at, import_at, export_at) + name_table + b''.join(imports) + table + data
+    return (summary(header, name_at, import_at, export_at) + name_table + soft +
+            b''.join(imports) + table + registry + data)
 
 
 class AssetTests(unittest.TestCase):
+    def compare_asset(self, asset, **kwargs):
+        a = ue_diff.decode(fixture(asset=asset))
+        b = ue_diff.decode(fixture(asset=asset, reverse=True, **kwargs))
+        with patch('ue_diff.read', side_effect=[a, b]):
+            return ue_diff.compare(None, 'Test.uasset', {1: 'a', 2: 'b'}, {})
+
+    def test_material_graph(self):
+        view = self.compare_asset('material', number=2)
+        self.assertEqual((view['count'], view['preferred'], view['skipped']), (1, 'Graph', 0))
+        graph = view['sections']['Graph'][0]
+        source, multiply, output = graph['views'][1]
+        self.assertEqual(source['title'], 'Intensity')
+        self.assertEqual(graph['changed'][0][0], source['details'][1]['key'])
+        self.assertEqual(graph['views'][2][1]['details'][1]['value'], '2.0')
+        self.assertEqual(source['pins'][0]['links'], [multiply['pins'][0]['key']])
+        self.assertEqual(multiply['pins'][1]['links'], [output['pins'][0]['key']])
+        self.assertEqual(output['pins'][0]['links'], [multiply['pins'][1]['key']])
+        rewired = self.compare_asset('material', connected=False)
+        self.assertEqual(rewired['skipped'], 0)
+        self.assertEqual({row[0] for row in rewired['changed']},
+                         {source['pins'][0]['key'], multiply['pins'][0]['key']})
+
+    def test_instance_layer_identity(self):
+        view = self.compare_asset('instance', number=2)
+        self.assertEqual((view['count'], view['preferred'], view['skipped']), (1, 'Parameters', 0))
+        value = view['changed'][0][1][2]
+        self.assertIn('LayerParameter 0', value.group)
+        self.assertEqual((value.label, value.value.compact), ('Tint', 'R 2   G 0   B 0   A 1'))
+
+    def test_collection_parameter_rename(self):
+        view = self.compare_asset('collection')
+        self.assertEqual((view['count'], view['preferred']), (1, 'Parameters'))
+        pair = view['changed'][0][1]
+        self.assertEqual((pair[1].label, pair[2].label), ('Light', 'Intensity'))
+
+    def test_custom_data_asset(self):
+        view = self.compare_asset('data', number=2)
+        self.assertEqual((view['count'], view['preferred'], view['skipped']), (1, 'Properties', 2))
+        self.assertEqual(view['changed'][0][1][1].label, 'Stats.Health')
+        unchanged = {pair[1].label: pair[1].value for _, pair, _ in view['unchanged']}
+        self.assertEqual(unchanged['Items[0].Mesh'], '/Game/Items/Sword.Sword')
+        self.assertEqual(unchanged['Delay'], '3')
+        self.assertEqual(unchanged['Speed'], '42')
+        with self.assertRaises(Unsupported):
+            ue_diff.decode(fixture(asset='data').replace(b'NativeClass', b'AnotherName'))
+
     def test_move(self):
         before, after = [ue_diff.decode(fixture(number=n)) for n in (1, 4)]
         self.assertEqual(before.title, 'Lamp')

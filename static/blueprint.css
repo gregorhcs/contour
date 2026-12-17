@@ -187,6 +187,10 @@ button.bp-corner:hover { background:#405269; }
 .bp-node button:hover,.bp-node .selected { background:#39536d; }
 .bp-node button:focus-visible { outline-color:white; }
 .bp-node button span,.bp-node button code { text-overflow:ellipsis; overflow:hidden; }
+.bp-node .bp-detail { width:100%; justify-content:space-between; color:#b5c5d6; }
+.bp-detail code { color:#e4edf9; font-size:12px; }
+.bp-node .bp-detail:is(.added,.removed,.edited) { color:var(--mark); background:#ffffff0d; }
+.bp-node .bp-detail:is(.added,.removed,.edited) code { color:inherit; }
 .bp-title b { font-size:11px; opacity:.85; }
 .bp-node .bp-title .bp-badge {
   position:absolute;

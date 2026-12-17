@@ -1,4 +1,5 @@
 """Project the readable parts of UE editor assets onto revision-local comment targets."""
+from collections import Counter
 from dataclasses import dataclass, field
 from hashlib import sha256
 import json
@@ -6,6 +7,7 @@ import json
 import gitrepo
 import lfs
 from ue_package import MAX_BYTES, Package, Unsupported, Vector, check
+from ue_properties import ExpressionInput, label as field_label, leaves, structured
 
 
 @dataclass(frozen=True)
@@ -26,6 +28,9 @@ class Snapshot:
     graphs: dict = field(default_factory=dict)
 
     def add(self, identity, group, label, value, panel=None):
+        if not isinstance(value, (str, Vector)):
+            self.skipped += 1
+            return
         key = sha256(json.dumps([self.kind, identity]).encode()).hexdigest()
         self.size += len(group) + len(label) + len(str(value))
         if len(self.fields) >= 5000 or self.size > 1_000_000:
@@ -206,7 +211,13 @@ def blueprint(p, root):
                 for pin_id, *pin in node_pins:
                     check((e.index, pin_id) not in pins)
                     pins[e.index, pin_id] = pin
-    # Resolve links after reading all nodes, independent of export order.
+    add_pins(result, nodes, pins)
+    check(result.fields)
+    return result
+
+
+def add_pins(result, nodes, pins):
+    """Resolve links after reading all nodes, independent of export order."""
     pin_keys = {}
     for (index, pin_id), (name, direction, kind, default, links) in pins.items():
         identity, group, _, panel, node = nodes[index]
@@ -215,7 +226,8 @@ def blueprint(p, root):
         targets = []
         for target in links:
             if target in pins:
-                targets.append(nodes[target[0]][2] + ' / ' + pins[target][0] + ' · ' + target[1][:6])
+                target_label = nodes[target[0]][2] + ' / ' + pins[target][0]
+                targets.append(target_label + ' · ' + target[1][:6])
             else:
                 result.skipped += 1
                 targets.append('Unknown pin ' + target[1][:8])
@@ -229,8 +241,168 @@ def blueprint(p, root):
         for node in graph['nodes']:
             for pin in node['pins']:
                 pin['links'] = [pin_keys[t] for t in pin['links'] if t in pin_keys]
-    check(result.fields)
+
+
+def data_asset(p, root):
+    result = Snapshot('Data asset', root.name)
+    for e in p.exports:
+        path = []
+        owner = e.index
+        while owner > 0 and owner != root.index:
+            check(len(path) < 16)
+            path.append(p.objects[owner])
+            owner = p.parents[owner]
+        if owner != root.index or p.objects[e.cls].startswith('SceneThumbnailInfo'):
+            continue
+        path.reverse()
+        panel = 'Subobjects' if path else 'Properties'
+        group = ' / '.join(path) or 'Data asset'
+        result.add(('class', path), group, 'Class', p.objects[e.cls], panel)
+        for key, value in leaves(structured(p, result, e, {'ThumbnailInfo'})):
+            result.add(('property', path, key), group, field_label(key), value, panel)
     return result
+
+
+MATERIAL_TYPES = {'Material': 'Material', 'MaterialFunction': 'Material function',
+                  'MaterialParameterCollection': 'Material parameter collection',
+                  'MaterialInstanceConstant': 'Material instance', 'MaterialInstance': 'Material instance',
+                  'MaterialFunctionInstance': 'Material function instance'}
+MATERIAL_INTERNAL = {'StateId', 'ParameterStateId', 'LightingGuid', 'ThumbnailInfo', 'EditorOnlyData',
+                     'ReferencedTextureGuids', 'ReferencedDefaultTextures', 'TextureStreamingData',
+                     'TextureStreamingDataVersion', 'ExpressionCollection', 'DependentFunctionExpressionCandidates',
+                     'ParameterOverviewExpansion', 'bHasStaticPermutationResource'}
+
+
+def material_parameter(result, group, path, entry):
+    if not isinstance(entry, dict):
+        return False
+    category = path[-1].removesuffix('ParameterValues').removesuffix('Parameters')
+    info = entry.get('ParameterInfo')
+    if isinstance(info, dict):
+        # Instance overrides are unordered. Layer and blend parameters can share names.
+        name = info.get('Name')
+        association = info.get('Association', 'GlobalParameter')
+        index = info.get('Index', '-1')
+        check(all(isinstance(part, str) for part in (name, association, index)))
+        identity = (name, association, index)
+        if association != 'GlobalParameter' or index != '-1':
+            category += f' · {association} {index}'
+        ignore = {'ParameterInfo', 'ExpressionGUID', 'ExpressionGuid'}
+        atlas = entry.get('AtlasData')
+        if isinstance(atlas, dict) and atlas.get('bIsUsedAsAtlasPosition') == 'False':
+            ignore.add('AtlasData')
+    elif isinstance(entry.get('ParameterName'), str):
+        name = entry['ParameterName']
+        identity = entry.get('Id', name)
+        check(isinstance(identity, str))
+        ignore = {'Id', 'ParameterName'}
+    else:
+        return False
+    for suffix, value in leaves(entry):
+        if suffix[0] in ignore:
+            continue
+        label = name
+        if suffix not in (('ParameterValue',), ('Value',), ('DefaultValue',)):
+            label += '.' + field_label(suffix)
+        result.add((group, path, identity, suffix), category, label, value, 'Parameters')
+    return True
+
+
+def material_settings(result, props, group, path=()):
+    for key, value in props.items():
+        field_path = (*path, key)
+        if isinstance(value, dict) and value:
+            material_settings(result, value, group, field_path)
+        elif isinstance(value, list) and key.endswith(('ParameterValues', 'Parameters')):
+            for i, entry in enumerate(value):
+                if not material_parameter(result, group, field_path, entry):
+                    for target, item in leaves(entry, (*field_path, i)):
+                        result.add((group, target), group, field_label(target), item, 'Settings')
+        else:
+            for target, item in leaves(value, field_path):
+                result.add((group, target), group, field_label(target), item, 'Settings')
+
+
+def material(p, root):
+    result = Snapshot(MATERIAL_TYPES[p.objects[root.cls]], root.name)
+    settings = structured(p, result, root, MATERIAL_INTERNAL)
+    x, y = settings.pop('EditorX', None), settings.pop('EditorY', None)
+    expressions = {}
+    outputs = {}
+    settings_groups = [(result.kind, settings)]
+    for e in p.exports:
+        cls = p.objects[e.cls]
+        if e.outer != root.index:
+            continue
+        if cls.endswith('EditorOnlyData'):
+            settings_groups.append(('Editor settings', structured(p, result, e, MATERIAL_INTERNAL)))
+        elif cls.startswith('MaterialExpression'):
+            expressions[e.index] = structured(p, result, e, {
+                'Material', 'Function', 'ExpressionGUID', 'Outputs', 'FunctionOutputs',
+                'LastErrorText', 'GraphNode', 'bCollapsed', 'bRealtimePreview'})
+    for group, props in settings_groups:
+        for key, value in list(props.items()):
+            if isinstance(value, ExpressionInput):
+                outputs[key] = props.pop(key)
+        material_settings(result, props, group)
+    if result.kind in ('Material', 'Material function'):
+        if result.kind == 'Material':
+            expressions[root.index] = dict(outputs, MaterialExpressionEditorX=x, MaterialExpressionEditorY=y)
+        material_graph(p, result, root, expressions)
+    if not result.fields:
+        result.add('class', result.kind, 'Class', p.objects[root.cls], 'Settings')
+    return result
+
+
+def material_graph(p, result, root, expressions):
+    panel = result.add('graph', 'Graphs', 'Graph', root.name)
+    result.panels[panel] = panel
+    graph = result.graphs[panel] = dict(name=root.name, category='Graph', nodes=[])
+    nodes, pins = {}, {}
+    guids = Counter(props.get('MaterialExpressionGuid') for props in expressions.values()
+                    if isinstance(props.get('MaterialExpressionGuid'), str))
+    connections = []
+    for index, props in expressions.items():
+        e = p.exports[index - 1]
+        guid = props.pop('MaterialExpressionGuid', None)
+        # Copied expressions sometimes reuse the same GUID in a single graph.
+        unique = isinstance(guid, str) and guids[guid] == 1
+        identity = 'result' if e == root else (guid if unique else e.name)
+        kind = 'MaterialOutput' if e == root else p.objects[e.cls].removeprefix('MaterialExpression')
+        title = next((props[k] for k in ('ParameterName', 'InputName', 'OutputName', 'Text', 'MaterialFunction')
+                      if isinstance(props.get(k), str)), '')
+        label = kind + (' · ' + guid[:6] if unique else ' · ' + e.name)
+        group = 'Graph / ' + label
+        key = result.add(('node', identity), group, 'Node', kind, panel)
+        node = dict(key=key, kind=kind, title=title.rsplit('/', 1)[-1],
+                    x=node_coordinate(props.pop('MaterialExpressionEditorX', None)),
+                    y=node_coordinate(props.pop('MaterialExpressionEditorY', None)),
+                    properties=[], details=[], pins=[])
+        graph['nodes'].append(node)
+        nodes[index] = (identity, group, identity, panel, node)
+        for path, value in leaves(props):
+            name = field_label(path)
+            if isinstance(value, ExpressionInput):
+                pin_id = 'in:' + name
+                links = []
+                if value.source:
+                    links.append((value.source, f'out:{value.output}'))
+                    connections.append((value.source, value.output, (index, pin_id)))
+                pins[index, pin_id] = (name, 0, value.mask or 'input', value.default, links)
+            elif path[-1] != 'ExpressionInputId':
+                field_key = result.add(('node', identity, path), group, name, value, panel)
+                node['properties'].append(field_key)
+                node['details'].append(dict(key=field_key, name=name, value=str(value)))
+
+    # Only the receiving expression serializes the wire. Reconstruct the other
+    # endpoint for split highlights, wire drawing and connected discussions.
+    for source, output, target in connections:
+        if source in nodes:
+            pin = pins.setdefault((source, f'out:{output}'), (f'Output {output}', 1, 'output', '', []))
+            pin[-1].append(target)
+    p.pin_budget -= len(pins)
+    check(p.pin_budget >= 0)
+    add_pins(result, nodes, pins)
 
 
 def decode(data):
@@ -242,11 +414,18 @@ def decode(data):
         if '/__ExternalActors__/' in p.path and p.objects[e.outer] == 'PersistentLevel':
             snapshot = actor(p, e)
             break
+        if e.outer == 0 and p.objects[e.cls] in MATERIAL_TYPES:
+            snapshot = material(p, e)
+            break
     else:
         if any(p.objects[e.cls] == 'ObjectRedirector' for e in p.exports):
             raise Unsupported('This asset redirects to another object')
-        raise Unsupported('Preview supports external actors and Blueprints only')
-    if p.pin_budget < 0 or p.tag_budget < 0:
+        root = next((e for e in p.exports if e.outer == 0 and e.name == p.path.rsplit('/', 1)[-1]), None)
+        if not root or not (p.objects[root.cls].removesuffix('_C').endswith('DataAsset')
+                            or p.has_native_class_tag(root.name)):
+            raise Unsupported('Preview supports external actors, Blueprints, materials and data assets')
+        snapshot = data_asset(p, root)
+    if p.pin_budget < 0 or p.tag_budget < 0 or p.text_budget < 0:
         raise Unsupported('Too many records for a structured preview')
     return snapshot
 
@@ -266,8 +445,11 @@ def read(repo, oid, path):
         raise Unsupported('Invalid Unreal string data') from exc
 
 
-def blueprint_sections(snapshots, changed, unchanged):
-    sections = {name: [] for name in ('Components', 'Variables', 'Functions', 'Macros', 'Event Graph')}
+def asset_sections(snapshots, changed, unchanged):
+    kind = next(iter(snapshots.values())).kind
+    sections = {}
+    if kind == 'Blueprint':
+        sections = {name: [] for name in ('Components', 'Variables', 'Functions', 'Macros', 'Event Graph')}
     panels = {}
     for snapshot in snapshots.values():
         for key, graph in snapshot.graphs.items():
@@ -288,7 +470,7 @@ def blueprint_sections(snapshots, changed, unchanged):
     for items in sections.values():
         items.sort(key=lambda item: (not item['count'], item['name']))
     preferred = next((name for name in ('Functions', 'Event Graph', 'Macros')
-                      if any(panel['count'] for panel in sections[name])), None)
+                      if any(panel['count'] for panel in sections.get(name, []))), None)
     preferred = preferred or next((name for name, items in sections.items()
                                    if any(panel['count'] for panel in items)), None)
     return sections, preferred or next(name for name, items in sections.items() if items)
@@ -319,8 +501,8 @@ def compare(repo, path, sides, inline, *, highlight=True):
 
     changed.sort(key=order)
     unchanged.sort(key=order)
-    sections, preferred = (blueprint_sections(snapshots, changed, unchanged)
-                           if first.kind == 'Blueprint' else (None, None))
+    sections, preferred = (asset_sections(snapshots, changed, unchanged)
+                           if first.panels else (None, None))
     return dict(kind=first.kind, titles=list(dict.fromkeys(s.title for s in snapshots.values())),
                 skipped=sum(s.skipped for s in snapshots.values()),
                 count=sum(not same for _, _, same in changed),

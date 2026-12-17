@@ -1,5 +1,5 @@
 <div class="bp" data-blueprint>
-<nav class="bp-sections" aria-label="Blueprint sections">
+<nav class="bp-sections" aria-label="{{ asset.kind }} sections">
 {% for name, items in asset.sections.items() %}
  {% set count = items|sum(attribute='count') %}
  <button type="button" data-section="{{ loop.index }}" aria-pressed="{{ 'true' if name == asset.preferred else 'false' }}">

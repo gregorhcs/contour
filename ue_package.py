@@ -7,10 +7,22 @@ import struct
 from dataclasses import dataclass
 
 MAX_BYTES = 16 * 1024 * 1024
+VECTOR_FORMATS = {
+    'Rotator': ('3d', ('Pitch', 'Yaw', 'Roll')), 'Vector': ('3d', 'XYZ'), 'Vector2D': ('2d', 'XY'),
+    'LinearColor': ('4f', 'RGBA'), 'Quat': ('4d', 'XYZW'), 'Color': ('4B', 'BGRA'),
+    'Vector4f': ('4f', 'XYZW'), 'Vector3f': ('3f', 'XYZ'),
+}
+NATIVE_STRUCTS = {'Guid', 'GameplayTag', 'GameplayTagContainer', 'SoftObjectPath', 'SoftClassPath',
+                  'EdGraphPinType', *VECTOR_FORMATS}
 
 
 class Unsupported(ValueError):
     pass
+
+
+class PropertyTypes(list):
+    """Flattened UE type tree with the boundary between map key and value."""
+    value_at = None
 
 
 def check(ok):
@@ -101,6 +113,7 @@ class Package:
         r.take(20)  # saved hash
         self.tag_budget = 50000
         self.pin_budget = 5000
+        self.text_budget = 2_000_000
         header = r.count(len(data))
         r.end = header
         versions = {r.guid(): r.int() for _ in range(r.count(512))}
@@ -110,11 +123,14 @@ class Package:
         flags = r.int()
         check(not flags & (0x80000000 | 0x2000 | 0x200))  # filtered, unversioned, cooked
         name_count, name_at = r.count(65536), r.int()
-        r.take(8)  # soft path table
+        self.soft_count, self.soft_at = r.unpack('ii')
+        self.soft_paths = None
         r.string()  # localization ID
         r.take(8)  # gatherable text
         export_count, export_at = r.count(8192), r.int()
         import_count, import_at = r.count(32768), r.int()
+        self.summary_end = r.pos
+        self.header = header
 
         r = Reader(data, name_at, header)
         self.names = []
@@ -154,6 +170,50 @@ class Package:
         check(0 <= idx < len(self.names) and n >= 0)
         return self.names[idx] + (f'_{n-1}' if n else '')
 
+    def has_native_class_tag(self, asset):
+        """Find UDataAsset's NativeClass tag even for project-defined subclasses."""
+        try:
+            r = Reader(self.data, self.summary_end, self.header)
+            r.take(12 * 4 + 16)  # table counts/offsets and persistent GUID
+            r.take(8 * r.count(256))  # generations
+            for _ in range(2):  # saved and compatible engine versions
+                r.take(10)
+                r.string()
+            r.take(4)
+            check(r.int() == 0)  # compressed chunks
+            r.take(4)
+            for _ in range(r.count(256)):
+                r.string()
+            r = Reader(self.data, r.int(), self.header)
+            r.take(8)  # dependency data offset
+            for _ in range(r.count(256)):
+                name = r.string()
+                r.string()  # class path
+                for _ in range(r.count(4096)):
+                    key, value = r.string(), r.string(65536)
+                    if name == asset and key == 'NativeClass' and value:
+                        return True
+        except ValueError:
+            pass
+        return False
+
+    def soft_path(self, r):
+        if self.soft_paths is None:
+            self.soft_paths = []  # don't retry a malformed table for every property
+            check(0 <= self.soft_count <= 32768)
+            table = Reader(self.data, self.soft_at, self.header)
+            paths = []
+            for _ in range(self.soft_count):
+                package, asset, sub = self.name(table), self.name(table), table.string()
+                path = package if asset == 'None' else package + '.' + asset
+                paths.append(path + ':' + sub if sub else path)
+            self.soft_paths = paths
+        index = r.int()
+        if index == -1:
+            return 'None'
+        check(0 <= index < len(self.soft_paths))
+        return self.soft_paths[index]
+
     def tags(self, r):
         while True:
             key = self.name(r)
@@ -162,10 +222,12 @@ class Package:
             self.tag_budget -= 1
             check(self.tag_budget >= 0)
             # UE5 complete property type name, serialized in prefix order.
-            types = []
+            types = PropertyTypes()
             remaining = 1
             while remaining:
                 check(len(types) < 32)
+                if remaining == 1 and types[:1] == ['MapProperty'] and types.value_at is None:
+                    types.value_at = len(types)
                 types.append(self.name(r))
                 remaining += r.count(16) - 1
             size = r.int()
@@ -283,35 +345,46 @@ class Package:
             r.take(20)  # persistent GUID and flags
             yield guid, name, direction, kind, default or text or (obj if obj != 'None' else ''), links
 
-    def value(self, types, flags, r):
+    def value(self, types, flags, r, *, element=False):
         kind = types[0]
-        scalar = {'IntProperty': 'i', 'UInt32Property': 'I', 'Int64Property': 'q',
+        scalar = {'Int8Property': 'b', 'Int16Property': 'h', 'UInt16Property': 'H',
+                  'IntProperty': 'i', 'UInt32Property': 'I', 'Int64Property': 'q',
                   'UInt64Property': 'Q', 'FloatProperty': 'f', 'DoubleProperty': 'd'}
         if kind in scalar:
             return str(r.unpack(scalar[kind])[0])
         if kind == 'BoolProperty':
+            if element:
+                value = r.byte()
+                check(value <= 1)
+                return str(bool(value))
             return 'True' if flags & 16 else 'False'
         if kind == 'StrProperty':
             return r.string()
         if kind == 'TextProperty':
             return self.text(r)
-        if kind == 'ByteProperty' and r.end - r.pos == 1:
+        if kind == 'ByteProperty' and ((element and len(types) == 1) or (not element and r.end - r.pos == 1)):
             return str(r.byte())
         if kind in ('NameProperty', 'EnumProperty', 'ByteProperty'):
             return self.name(r)
         if kind in ('ObjectProperty', 'ClassProperty'):
             return self.obj(r)
+        if kind in ('SoftObjectProperty', 'SoftClassProperty'):
+            return self.soft_path(r)
         if kind == 'ArrayProperty' and types[1:2] in (['ObjectProperty'], ['NameProperty']):
             get = self.obj if types[1] == 'ObjectProperty' else self.name
             return '[' + ', '.join(get(r) for _ in range(r.count(32))) + ']'
         if kind == 'StructProperty' and len(types) > 1:
             if types[1] == 'Guid':
                 return r.guid()
+            if types[1] in ('SoftObjectPath', 'SoftClassPath'):
+                return self.soft_path(r)
+            if types[1] == 'GameplayTag':
+                return self.name(r)
+            if types[1] == 'GameplayTagContainer':
+                return ', '.join(sorted(self.name(r) for _ in range(r.count(256))))
             if types[1] == 'EdGraphPinType':
                 return self.pin_type(r)
-            if types[1] in ('Vector', 'Rotator', 'Vector2D', 'LinearColor', 'Quat'):
-                fmt, axes = {'Rotator': ('3d', ('Pitch', 'Yaw', 'Roll')),
-                             'Vector': ('3d', 'XYZ'), 'Vector2D': ('2d', 'XY'),
-                             'LinearColor': ('4f', 'RGBA'), 'Quat': ('4d', 'XYZW')}[types[1]]
+            if types[1] in VECTOR_FORMATS:
+                fmt, axes = VECTOR_FORMATS[types[1]]
                 return Vector(tuple(axes), r.unpack(fmt))
         raise Unsupported('Unsupported property type')

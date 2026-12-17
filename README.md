@@ -13,7 +13,7 @@ Contour is a Git review workspace with a side-by-side diff and revision-specific
 - [x] Stack collapsible diffs and find unchanged files by path.
 - [x] Post file and line comments on either side of the comparison. Browse every thread in Comments.
 - [x] Reply at any depth and edit your own messages in place. Hover over **(edited)** for the last edit time.
-- [x] Preview UE 5.8 external actors and Blueprints and discuss individual fields on either revision.
+- [x] Preview UE 5.8 external actors, Blueprints, materials and data assets and discuss individual fields on either revision.
 - [x] Show Open, Addressed and Resolved with a red flag, green check and stacked blue checks.
 - [x] Collapse read comments, grey out read files, and restore archived comments. Each account has its own markers.
 - [x] Join or leave, vote, approve, deny, archive and reopen reviews.
@@ -73,11 +73,14 @@ Open a changed `.uasset` in **Files**. The Linux container reads the two Git blo
 
 - **External actors** show the actor label, level, class, GUID, component overrides, asset references and saved relative transforms. Hover over compact coordinates for the full values. Missing overrides can mean inherited defaults.
 - **Blueprints** separate Components, Variables, Functions, Macros, Event Graph and Defaults. Graphs open in **Split** with synchronized views. Select either revision to view it alone. Drag to pan, scroll to zoom, use **Fit** for an overview or **Next change** to focus a changed node. **Expand** opens a larger view. Press Escape to return.
+- **Materials and material functions** use the same split graph controls. Inspect saved expression properties, inputs, channel masks, connections and material outputs. Click a value on a node to discuss that property. **Settings** shows saved material options. Connections use the saved output index. Only connected output pins are reconstructed.
+- **Material instances** show the parent, saved overrides and static parameters. Parameters match by name, association and layer index, so reordering them preserves discussions. **Material parameter collections** match saved parameter IDs across renames.
+- **Data assets** show properties, nested structs, asset references and owned subobjects. Arrays compare by index, maps by key and sets by member. Contour recognizes data asset classes by name or by the asset registry’s `NativeClass` tag, including custom classes that save this tag.
 - Click a node or pin to open its discussions and add a comment on that revision. Blue bubbles count threads. A solid bubble means the node, a property or a pin has a comment. An outlined bubble means all its threads are on connected pins. The panel labels connected threads with their original target. **View in diff** in the Comments tab opens the matching graph.
 - The reader uses saved editor positions and adjusts spacing for readability. Layout and compiler messages do not count as changes. Component templates and saved overrides are local to the Blueprint. The preview cannot infer inherited components that are absent from the package.
 - Expand unchanged fields to inspect more context. Click either side of a row to start a thread. Comments follow the selected revision, path and field when you change the comparison.
 
-This is a partial view of versioned UE 5.8 editor packages (UE5 package version 1018). It does not evaluate graphs, load inherited values, reconstruct world transforms or decode every native struct, container or custom serialization format. A field absent on one side may have been skipped. A preview with zero changes only means the decoded fields match. Use the editor to verify changes outside that scope.
+This is a partial view of versioned UE 5.8 editor packages (UE5 package version 1018). It does not evaluate graphs, render shaders, load inherited values, reconstruct world transforms or decode every native struct, container or custom serialization format. Expression matching uses saved GUIDs and falls back to object names for missing or duplicate GUIDs. A field absent on one side may have been skipped. A preview with zero changes only means the decoded fields match. Use the editor to verify changes outside that scope.
 
 Unsupported assets, unavailable LFS objects, malformed packages and blobs above 16 MiB retain file comments. The reader also bounds table sizes, field count and preview text. The test suite creates synthetic packages and needs no game content.
 

@@ -48,6 +48,8 @@ class Workflow(unittest.TestCase):
             actor.write_bytes(fixture())
             bp = work / 'z_light.uasset'
             bp.write_bytes(fixture(True, sections=True))
+            for asset in ('material', 'instance', 'data'):
+                (work / f'z_{asset}.uasset').write_bytes(fixture(asset=asset))
             binary_files = {
                 'z_asset.uasset': b'old package pointer',
                 'z_photo.jpeg': b'old jpeg pointer',
@@ -67,6 +69,8 @@ class Workflow(unittest.TestCase):
             second.write_text('Another changed file\n')
             actor.write_bytes(fixture(number=2))
             bp.write_bytes(fixture(True, 7, False, sections=True))
+            for asset in ('material', 'instance', 'data'):
+                (work / f'z_{asset}.uasset').write_bytes(fixture(asset=asset, number=2, reverse=True))
             for name, content in binary_files.items():
                 (work / name).write_bytes(content + b'new bytes')
             (work / 'z_large.png').unlink()
@@ -337,6 +341,22 @@ class Workflow(unittest.TestCase):
                         asset_key=pin, path='z_lamp.uasset')
         self.assertEqual(owner.post(url, data=data).status_code, 400)
         self.assertEqual(owner.post(url, data=dict(data, asset_key=key, line=1)).status_code, 400)
+
+        for asset, kind, field in (('material', 'Material', 'DefaultValue'),
+                                   ('instance', 'Material instance', 'Tint'),
+                                   ('data', 'Data asset', 'Stats.Health')):
+            path = f'z_{asset}.uasset'
+            html = page(owner, url + '?fragment=1&path=' + path, kind, field, '1 changed field')
+            if asset == 'material':
+                key = re.search(r'data-edit="([a-f0-9]+)" data-state="edited"', html)[1]
+                self.assertIn('data-graph-data', html)
+            else:
+                key = re.search(r'data-asset-key="([a-f0-9]+)"', html)[1]
+            added = patch(reviewer, url, action='comment', side=0, path=path, asset_key=key,
+                          comment='Review ' + field, kind='comment')
+            self.assertEqual(added['asset_field'], field)
+            page(owner, url + '?path=' + path, 'Review ' + field)
+            self.assertNotIn('Review ' + field, page(owner, url + '?old=1&new=2&path=' + path))
 
         # Async writes return just the new item, including tools for its exact parent.
         added = patch(reviewer, url, action='comment', side=0, path='z_light.uasset',
