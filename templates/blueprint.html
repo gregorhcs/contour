@@ -12,7 +12,7 @@
  {% if not items %}<div class="bp-empty">No {{ name|lower }} found in these snapshots.</div>{% endif %}
  {% if items and items[0].views %}
  <div class="bp-toolbar">
-  <select aria-label="Choose {{ name|lower }}" data-graph-picker>
+  <select aria-label="Choose {{ name|lower }}" data-graph-picker {% if name == 'Graph' and items|length == 1 %}hidden{% endif %}>
   {% for item in items %}<option value="{{ item.key }}">{{ item.name }}{% if item.count %} · {{ item.count }} changed{% endif %}</option>{% endfor %}
   </select>
   <div class="bp-sides" aria-label="Graph revision">
@@ -55,12 +55,19 @@
    <div data-bp-dock></div>
   </aside>
   </div>
-  <div class="bp-hint"><span>Drag to pan · Scroll to zoom · Click a node or pin to discuss</span>
+  <div class="bp-hint"><span>Drag to pan · Scroll to zoom · Click a node{{ ', pin or value' if name == 'Graph' else ' or pin' }} to discuss</span>
    <span {% if path in conflicts %}hidden{% endif %}><i class="added"></i>Added <i class="removed"></i>Removed <i class="edited"></i>Changed</span>
   </div>
  {% else %}
  {{ asset_rows(item.changed) }}
+ {% if item.unchanged and item.changed and asset.kind != 'Blueprint' %}
+ <details {% if full %}open{% endif %}>
+  <summary class="asset-section">{{ item.unchanged|length }} unchanged {{ 'field' if item.unchanged|length == 1 else 'fields' }}</summary>
+  {{ asset_rows(item.unchanged) }}
+ </details>
+ {% else %}
  {{ asset_rows(item.unchanged) }}
+ {% endif %}
  {% endif %}
  </div>
  {% endfor %}

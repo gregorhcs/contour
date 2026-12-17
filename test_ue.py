@@ -75,6 +75,16 @@ def fixture(blueprint=False, number=1, connected=True, sections=False, *, asset=
             native('A', 'ExpressionInput', wire(src if connected else 0)))
         if reverse:
             exports[2:] = reversed(exports[2:])
+    elif asset == 'function':
+        path = '/Game/MF_Test'
+        add('MaterialFunction', 0, 'MF_Test', b'')
+        add('MaterialExpressionNamedRerouteDeclaration', 1, 'Declaration',
+            tag('Name', 'NameProperty', name('Intensity')) +
+            native('VariableGuid', 'Guid', integer(4) * 4))
+        add('MaterialExpressionNamedRerouteUsage', 1, 'Usage',
+            native('DeclarationGuid', 'Guid', integer(4) * 4))
+        if reverse:
+            exports[1:] = reversed(exports[1:])
     elif asset == 'instance':
         path = '/Game/MI_Test'
 
@@ -94,12 +104,18 @@ def fixture(blueprint=False, number=1, connected=True, sections=False, *, asset=
                 integer(2) + b''.join(params)))
     elif asset == 'collection':
         path = '/Game/MPC_Test'
-        parameter = (tag('ParameterName', 'NameProperty', name('Intensity' if reverse else 'Light')) +
-                     native('Id', 'Guid', integer(1) * 4) + tag('DefaultValue', 'FloatProperty', pack('<f', 1)) +
-                     name('None'))
+        def parameter(key, guid, value=None):
+            default = tag('DefaultValue', 'FloatProperty', pack('<f', value)) if value is not None else b''
+            return (tag('ParameterName', 'NameProperty', name(key)) +
+                    native('Id', 'Guid', integer(guid) * 4) + default + name('None'))
+
+        params = [parameter('Intensity' if reverse else 'Light', 1, 1),
+                  parameter('Contrast', 2, number), parameter('Boost', 2), parameter('Ambient', 0, 0)]
+        if reverse:
+            params.reverse()
         add('MaterialParameterCollection', 0, 'MPC_Test',
             tag('ScalarParameters', 'ArrayProperty StructProperty CollectionScalarParameter',
-                integer(1) + parameter))
+                integer(len(params)) + b''.join(params)))
     elif asset == 'data':
         path = '/Game/Settings'
         registry = (bytes(8) + integer(1) + string('Settings') + string('/Script/Game.Rules') +
@@ -191,11 +207,27 @@ class AssetTests(unittest.TestCase):
         self.assertIn('LayerParameter 0', value.group)
         self.assertEqual((value.label, value.value.compact), ('Tint', 'R 2   G 0   B 0   A 1'))
 
+    def test_function_named_link(self):
+        view = self.compare_asset('function')
+        self.assertEqual((view['kind'], view['count'], view['skipped']), ('Material function', 0, 0))
+        graph = view['sections']['Graph'][0]
+        declaration, usage = graph['views'][1]
+        self.assertEqual(declaration['title'], 'Intensity')
+        self.assertEqual(usage['title'], 'Intensity')
+        self.assertEqual(usage['pins'][0]['kind'], 'named link')
+        self.assertEqual(usage['pins'][0]['links'], [declaration['pins'][0]['key']])
+        self.assertEqual(declaration['pins'][0]['links'], [usage['pins'][0]['key']])
+        self.assertEqual(usage['pins'], graph['views'][2][0]['pins'])
+
     def test_collection_parameter_rename(self):
         view = self.compare_asset('collection')
         self.assertEqual((view['count'], view['preferred']), (1, 'Parameters'))
         pair = view['changed'][0][1]
         self.assertEqual((pair[1].label, pair[2].label), ('Light', 'Intensity'))
+        unchanged = {pair[1].label: pair[1].value for _, pair, _ in view['unchanged']}
+        self.assertEqual(unchanged, {'Contrast': '1.0', 'Boost': '(no saved value)', 'Ambient': '0.0'})
+        changed = self.compare_asset('collection', number=5)
+        self.assertEqual({pair[2].label for _, pair, _ in changed['changed']}, {'Contrast', 'Intensity'})
 
     def test_custom_data_asset(self):
         view = self.compare_asset('data', number=2)

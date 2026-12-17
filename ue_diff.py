@@ -273,7 +273,7 @@ MATERIAL_INTERNAL = {'StateId', 'ParameterStateId', 'LightingGuid', 'ThumbnailIn
                      'ParameterOverviewExpansion', 'bHasStaticPermutationResource'}
 
 
-def material_parameter(result, group, path, entry):
+def material_parameter(result, group, path, entry, ids):
     if not isinstance(entry, dict):
         return False
     category = path[-1].removesuffix('ParameterValues').removesuffix('Parameters')
@@ -293,11 +293,13 @@ def material_parameter(result, group, path, entry):
             ignore.add('AtlasData')
     elif isinstance(entry.get('ParameterName'), str):
         name = entry['ParameterName']
-        identity = entry.get('Id', name)
-        check(isinstance(identity, str))
+        guid = entry.get('Id')
+        # A missing or copied ID cannot uniquely identify a collection entry.
+        identity = guid if isinstance(guid, str) and ids[guid] == 1 and guid != '0' * 32 else name
         ignore = {'Id', 'ParameterName'}
     else:
         return False
+    added = False
     for suffix, value in leaves(entry):
         if suffix[0] in ignore:
             continue
@@ -305,6 +307,11 @@ def material_parameter(result, group, path, entry):
         if suffix not in (('ParameterValue',), ('Value',), ('DefaultValue',)):
             label += '.' + field_label(suffix)
         result.add((group, path, identity, suffix), category, label, value, 'Parameters')
+        added = True
+    if not added:
+        # A default-valued parameter can be saved with only its identity.
+        suffix = ('ParameterValue',) if isinstance(info, dict) else ('DefaultValue',)
+        result.add((group, path, identity, suffix), category, name, '(no saved value)', 'Parameters')
     return True
 
 
@@ -314,8 +321,9 @@ def material_settings(result, props, group, path=()):
         if isinstance(value, dict) and value:
             material_settings(result, value, group, field_path)
         elif isinstance(value, list) and key.endswith(('ParameterValues', 'Parameters')):
+            ids = Counter(v['Id'] for v in value if isinstance(v, dict) and isinstance(v.get('Id'), str))
             for i, entry in enumerate(value):
-                if not material_parameter(result, group, field_path, entry):
+                if not material_parameter(result, group, field_path, entry, ids):
                     for target, item in leaves(entry, (*field_path, i)):
                         result.add((group, target), group, field_label(target), item, 'Settings')
         else:
@@ -354,11 +362,31 @@ def material(p, root):
     return result
 
 
+def named_reroutes(p, expressions):
+    """Resolve named material links by saved variable ID, independent of export order."""
+    declarations = {}
+    for index, props in expressions.items():
+        if p.objects[p.exports[index - 1].cls] != 'MaterialExpressionNamedRerouteDeclaration':
+            continue
+        guid = props.get('VariableGuid')
+        if isinstance(guid, str) and guid != '0' * 32:
+            declarations[guid] = index if guid not in declarations else None
+    for index, props in expressions.items():
+        if p.objects[p.exports[index - 1].cls] != 'MaterialExpressionNamedRerouteUsage':
+            continue
+        guid = props.get('DeclarationGuid')
+        source = declarations.get(guid) if isinstance(guid, str) else None
+        if source:
+            props.pop('DeclarationGuid')
+            props['Declaration'] = ExpressionInput(source, 0, 'named link', '')
+
+
 def material_graph(p, result, root, expressions):
     panel = result.add('graph', 'Graphs', 'Graph', root.name)
     result.panels[panel] = panel
     graph = result.graphs[panel] = dict(name=root.name, category='Graph', nodes=[])
     nodes, pins = {}, {}
+    named_reroutes(p, expressions)
     guids = Counter(props.get('MaterialExpressionGuid') for props in expressions.values()
                     if isinstance(props.get('MaterialExpressionGuid'), str))
     connections = []
@@ -366,11 +394,16 @@ def material_graph(p, result, root, expressions):
         e = p.exports[index - 1]
         guid = props.pop('MaterialExpressionGuid', None)
         # Copied expressions sometimes reuse the same GUID in a single graph.
-        unique = isinstance(guid, str) and guids[guid] == 1
+        unique = isinstance(guid, str) and guid != '0' * 32 and guids[guid] == 1
         identity = 'result' if e == root else (guid if unique else e.name)
         kind = 'MaterialOutput' if e == root else p.objects[e.cls].removeprefix('MaterialExpression')
         title = next((props[k] for k in ('ParameterName', 'InputName', 'OutputName', 'Text', 'MaterialFunction')
                       if isinstance(props.get(k), str)), '')
+        if kind in ('NamedRerouteDeclaration', 'NamedRerouteUsage'):
+            link = props.get('Declaration')
+            declaration = expressions[link.source] if isinstance(link, ExpressionInput) and link.source in expressions else props
+            if isinstance(declaration.get('Name'), str):
+                title = declaration['Name']
         label = kind + (' · ' + guid[:6] if unique else ' · ' + e.name)
         group = 'Graph / ' + label
         key = result.add(('node', identity), group, 'Node', kind, panel)
@@ -392,7 +425,10 @@ def material_graph(p, result, root, expressions):
             elif path[-1] != 'ExpressionInputId':
                 field_key = result.add(('node', identity, path), group, name, value, panel)
                 node['properties'].append(field_key)
-                node['details'].append(dict(key=field_key, name=name, value=str(value)))
+                detail = dict(key=field_key, name=name, value=str(value))
+                if isinstance(value, Vector):
+                    detail['compact'] = value.compact
+                node['details'].append(detail)
 
     # Only the receiving expression serializes the wire. Reconstruct the other
     # endpoint for split highlights, wire drawing and connected discussions.
@@ -450,6 +486,8 @@ def asset_sections(snapshots, changed, unchanged):
     sections = {}
     if kind == 'Blueprint':
         sections = {name: [] for name in ('Components', 'Variables', 'Functions', 'Macros', 'Event Graph')}
+    elif kind == 'Data asset':
+        sections = {'Properties': [], 'Subobjects': []}
     panels = {}
     for snapshot in snapshots.values():
         for key, graph in snapshot.graphs.items():
@@ -469,7 +507,9 @@ def asset_sections(snapshots, changed, unchanged):
         sections.setdefault(panel['category'], []).append(panel)
     for items in sections.values():
         items.sort(key=lambda item: (not item['count'], item['name']))
-    preferred = next((name for name in ('Functions', 'Event Graph', 'Macros')
+    if kind == 'Data asset' and not sections['Subobjects']:
+        del sections['Subobjects']
+    preferred = next((name for name in ('Graph', 'Functions', 'Event Graph', 'Macros')
                       if any(panel['count'] for panel in sections.get(name, []))), None)
     preferred = preferred or next((name for name, items in sections.items()
                                    if any(panel['count'] for panel in items)), None)

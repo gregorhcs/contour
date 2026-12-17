@@ -103,9 +103,10 @@ body:has(.bp-wide) { overflow:hidden; }
 .bp-inspector .composer { margin:0; border:0; }
 .bp-inspector .composer textarea { min-height:6rem; }
 .bp { container-type:inline-size; }
-@container (max-width:640px) {
+@container (max-width:920px) {
   .bp-workspace { display:block; }
-  .bp-inspector { width:auto; }
+  .bp-inspector { width:auto; max-height:40vh; }
+  .bp-wide .bp-workspace:has(.bp-inspector:not([hidden])) .bp-canvas { height:48vh; }
 }
 .bp-canvas {
   height:clamp(340px,51vh,580px);
@@ -119,7 +120,8 @@ body:has(.bp-wide) { overflow:hidden; }
 .bp-canvas:active { cursor:grabbing; }
 .bp-frame {
   position:relative;
-  overflow:hidden;
+  /* The shared camera controls both panes. Focusing a node must not scroll one independently. */
+  overflow:clip;
   flex:1;
   background-image:linear-gradient(#36425366 1px,transparent 1px),linear-gradient(90deg,#36425366 1px,transparent 1px);
 }
@@ -219,7 +221,7 @@ button.bp-corner:hover { background:#405269; }
   border-right:6px solid transparent;
 }
 .bp-node .bp-title .bp-badge.linked { background:#14283d; color:#a4e1ff; }
-.bp-pin.has-note::after {
+.bp-pin.has-note::after,.bp-detail.has-note::after {
   content:'';
   margin-left:auto;
   flex:none;
@@ -253,3 +255,5 @@ button.bp-corner:hover { background:#405269; }
 }
 .bp-hint i { display:inline-block; width:.6rem; height:.6rem; background:var(--mark); margin:0 .25rem 0 .45rem; border-radius:2px; }
 .bp .asset-row { border-bottom:1px solid #e8eef5; }
+.bp .asset-section { cursor:pointer; padding-block:.5rem; }
+.bp .asset-section:hover { background:var(--tint); }

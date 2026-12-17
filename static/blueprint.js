@@ -26,6 +26,8 @@ function nodeStyle(node) {
     const k = node.kind;
     if (k === 'EdGraphNode_Comment' || k === 'Comment') return ['note', 'Note', node.title || 'Comment'];
     if (k === 'MaterialOutput') return ['entry', '◆', 'Material Output'];
+    if (k === 'NamedRerouteDeclaration' || k === 'NamedRerouteUsage')
+        return ['flow', k === 'NamedRerouteDeclaration' ? 'OUT' : 'IN', node.title || words(k)];
     if (node.details && /Parameter/.test(k)) return ['variable', 'P', node.title || words(k)];
     if (k === 'Tunnel') return ['entry', 'M', node.pins.some(p => p.output) ? 'Inputs' : 'Outputs'];
     if (/Event|Input(Key|Action|Axis)/.test(k)) return ['event', '◆', node.title || words(k)];
@@ -133,7 +135,8 @@ function graphView(panel, section, data, side, select) {
                 index.refresh();
                 showCount();
                 for (const head of all(world, '.bp-title')) showBadge(head, lookup(head.dataset.bpTarget));
-                for (const pin of all(world, '.bp-pin')) pin.classList.toggle('has-note', has(pin.dataset.bpTarget));
+                for (const target of all(world, '.bp-pin, .bp-detail'))
+                    target.classList.toggle('has-note', has(target.dataset.bpTarget));
             });
             corner.title = 'Discuss graph on ' + label;
             corner.onclick = () => select(revision, panel.dataset.bpPanel);
@@ -144,7 +147,7 @@ function graphView(panel, section, data, side, select) {
             continue;
         }
         const sockets = new Map();
-        const occupied = [];
+        const cards = [];
         const target = (key, title, cls) => {
             const button = el('button', cls);
             button.type = 'button';
@@ -152,11 +155,11 @@ function graphView(panel, section, data, side, select) {
             button.title = title;
             button.setAttribute('aria-label', 'Comment on ' + label + ' · ' + title);
             if (edits.has(key)) button.classList.add(edits.get(key));
+            if (has(key)) button.classList.add('has-note');
             button.onclick = () => select(revision, key);
             return button;
         };
 
-        // Preserve the saved layout and separate overlapping HTML cards.
         for (const n of [...nodes].sort((a,b) => a.y - b.y || a.x - b.x)) {
             const [style, icon, title] = nodeStyle(n);
             const card = el('div', 'bp-node ' + style);
@@ -165,7 +168,7 @@ function graphView(panel, section, data, side, select) {
             card.append(head);
             for (const detail of n.details || []) {
                 const button = target(detail.key, title + ' · ' + detail.name + ' = ' + detail.value, 'bp-detail');
-                button.append(el('span', '', words(detail.name)), el('code', '', detail.value || '“”'));
+                button.append(el('span', '', words(detail.name)), el('code', '', detail.compact || detail.value || '“”'));
                 card.append(button);
             }
             const columns = el('div', 'bp-pins');
@@ -180,7 +183,6 @@ function graphView(panel, section, data, side, select) {
                 const exec = pin.kind === 'exec';
                 const pinTitle = pin.name + ' · ' + pin.kind + (pin.default ? ' = ' + pin.default : '');
                 const button = target(pin.key, title + ' / ' + pinTitle, 'bp-pin');
-                if (has(pin.key)) button.classList.add('has-note');
                 const dot = el('i', (exec ? 'exec ' : '') + (pin.links.length ? 'wired' : ''));
                 dot.style.setProperty('--pin', pinColor(pin.kind));
                 button.append(dot);
@@ -196,18 +198,25 @@ function graphView(panel, section, data, side, select) {
             };
             if (modified) card.classList.add(edits.get(n.key) || 'edited');
             world.append(card);
-            const x = n.x * 1.24, w = card.offsetWidth, h = card.offsetHeight;
-            let y = n.y * 1.24;
-            for (const box of occupied) {
-                if (x + w + 12 > box.x && x < box.x + box.w + 12 && y + h + 12 > box.y)
-                    y = Math.max(y, box.y + box.h + 12);
+            cards.push({node:n, card, revision, modified, x:n.x * 1.24, y:n.y * 1.24});
+        }
+        // Measure the whole graph in one layout pass before positioning the cards.
+        for (const box of cards) {
+            box.w = box.card.offsetWidth;
+            box.h = box.card.offsetHeight;
+        }
+        const occupied = [];
+        for (const box of cards) {
+            for (const previous of occupied) {
+                if (box.x + box.w + 12 > previous.x && box.x < previous.x + previous.w + 12 &&
+                    box.y + box.h + 12 > previous.y)
+                    box.y = Math.max(box.y, previous.y + previous.h + 12);
             }
-            const box = {x, y, w, h, node:n, card, revision};
             occupied.push(box);
             boxes.push(box);
-            if (modified) changes.set(n.key, box);
-            card.style.left = x + 'px';
-            card.style.top = y + 'px';
+            if (box.modified) changes.set(box.node.key, box);
+            box.card.style.left = box.x + 'px';
+            box.card.style.top = box.y + 'px';
         }
         const origin = world.getBoundingClientRect();
         for (const socket of sockets.values()) {
@@ -236,6 +245,7 @@ function graphView(panel, section, data, side, select) {
                 }
                 path.setAttribute('d', route);
                 path.setAttribute('stroke', pinColor(pin.kind));
+                if (end.pin.kind === 'named link') path.setAttribute('stroke-dasharray', '7 5');
                 if (edits.has(pin.key) || edits.has(key)) path.classList.add('changed');
                 wires.append(path);
             }
@@ -259,9 +269,19 @@ function graphView(panel, section, data, side, select) {
         if (!box) return;
         index = modified.indexOf(box);
         boxes.forEach(b => b.card.classList.toggle('focused', b.node.key === box.node.key));
-        cx = box.x + box.w / 2;
-        cy = box.y + box.h / 2;
-        scale = Math.min(1.05, scenes[0].frame.clientWidth / (box.w + 90), canvas.clientHeight / (box.h + 60));
+        // A renamed parameter can make one card wider than its counterpart.
+        // Frame both when they overlap, without zooming out across distant moves.
+        let left = box.x, right = box.x + box.w, top = box.y, bottom = box.y + box.h;
+        const peer = boxes.find(b => b.node.key === box.node.key && b.revision !== box.revision);
+        if (peer && peer.x < right && peer.x + peer.w > left && peer.y < bottom && peer.y + peer.h > top) {
+            left = Math.min(left, peer.x);
+            right = Math.max(right, peer.x + peer.w);
+            top = Math.min(top, peer.y);
+            bottom = Math.max(bottom, peer.y + peer.h);
+        }
+        cx = (left + right) / 2;
+        cy = (top + bottom) / 2;
+        scale = Math.min(1.05, scenes[0].frame.clientWidth / (right - left + 90), canvas.clientHeight / (bottom - top + 60));
         draw();
     }
     function fit(initial = false) {
@@ -274,7 +294,8 @@ function graphView(panel, section, data, side, select) {
         scale = Math.min(1.15, (scenes[0].frame.clientWidth - 48) / w, (canvas.clientHeight - 80) / h);
         cx = x + w / 2;
         cy = y + h / 2;
-        if (initial && scale < .20) focus(modified[0] || boxes[0]);
+        if (initial && (scale < .20 || (scale < .4 && modified.length && modified[0].node.details)))
+            focus(modified[0] || boxes[0]);
         else draw();
     }
     function zoom(factor, x=0, y=0) {
