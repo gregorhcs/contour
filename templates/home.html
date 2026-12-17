@@ -1,6 +1,5 @@
 {% extends "base.html" %}
 {% from "commit_picker.html" import commit_field, commit_browser with context %}
-{% from "review_controls.html" import review_times %}
 {% block content %}
 <div class="home-content">
 <section class="card panel new-review"><h2>New review</h2>
@@ -36,11 +35,12 @@
 <label>Repository<select name="repo"><option value="">All repositories</option>{% for repo in repos %}<option value="{{ repo.id }}" {% if repo.id == selected_repo %}selected{% endif %}>{{ repo.url|repo_name }}</option>{% endfor %}</select></label>
 <label>Requester<select name="requester"><option value="">All requesters</option>{% for user in requesters %}<option value="{{ user.id }}" {% if user.id == selected_requester %}selected{% endif %}>{{ user.name }}</option>{% endfor %}</select></label>
 <label>State<select name="state"><option value="">All states</option>{% for state in ('open','approved','denied','archived') %}<option value="{{ state }}" {% if state == selected_state %}selected{% endif %}>{{ state|capitalize }}</option>{% endfor %}</select></label>
-<button>Filter</button>{% if query or selected_repo or selected_requester or selected_state %}<a href="{{ url_for('home') }}">Clear</a>{% endif %}
+<a href="{{ url_for('home') }}" data-clear-filters {% if not filtered %}hidden{% endif %}>Clear</a>
+<noscript><button>Filter</button></noscript>
 </form>
-<ul class="review-list card">
-{% for review in reviews %}<li class="review-list-item"><div><strong class="review-list-title">{{ review.title|markdown(true) }}</strong><small>{{ review.repo_url|repo_name }} · {{ review.requester }}</small>{{ review_times(review) }}</div><div class="actions"><span class="badge {{ review.state }}">{{ review.state|capitalize }}</span><a class="open-review" aria-label="Open review {{ review.title|plain_title }}" href="{{ url_for('review', review_id=review.id) }}"></a></div></li>
-{% else %}<li>{{ 'No matching reviews.' if query or selected_repo or selected_requester or selected_state else 'No reviews yet.' }}</li>{% endfor %}
+<p role="alert" data-filter-error hidden>Could not update reviews. <button type="button">Retry</button></p>
+<ul class="review-list card" data-review-list aria-live="polite">
+{% include 'review_list.html' %}
 </ul>
 </div>
 <dialog id="commit-picker" aria-labelledby="commit-picker-title">

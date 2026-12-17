@@ -1,0 +1,14 @@
+{% from "review_controls.html" import review_times %}
+{% for review in reviews %}
+<li class="review-list-item">
+ <div>
+  <strong class="review-list-title">{{ review.title|markdown(true) }}</strong>
+  <small>{{ review.repo_url|repo_name }} · {{ review.requester }}</small>
+  {{ review_times(review) }}
+ </div>
+ <div class="actions">
+  <span class="badge {{ review.state }}">{{ review.state|capitalize }}</span>
+  <a class="open-review" aria-label="Open review {{ review.title|plain_title }}" href="{{ url_for('review', review_id=review.id) }}"></a>
+ </div>
+</li>
+{% else %}<li>{{ 'No matching reviews.' if filtered else 'No reviews yet.' }}</li>{% endfor %}

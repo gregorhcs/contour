@@ -331,3 +331,68 @@ document.addEventListener('submit', async event => {
 document.querySelector('[data-review-state]')?.addEventListener('change', event => {
     if (event.target.value) event.target.form.requestSubmit();
 });
+
+document.querySelector('.compare')?.addEventListener('change', event => {
+    const form = event.currentTarget;
+    const {old: from, new: to} = form.elements;
+    // Keep the side just picked and move the other side only if the range crossed.
+    if (Number(from.value) >= Number(to.value)) {
+        if (event.target === from) to.value = Number(from.value) + 1;
+        else from.value = Number(to.value) - 1;
+    }
+    form.requestSubmit();
+});
+
+const filters = document.querySelector('.review-filters');
+if (filters) {
+    const list = document.querySelector('[data-review-list]');
+    const clear = filters.querySelector('[data-clear-filters]');
+    const error = document.querySelector('[data-filter-error]');
+    let timer, pending;
+
+    async function updateReviews() {
+        clearTimeout(timer);
+        pending?.abort();
+        const controller = pending = new AbortController();
+        const url = new URL(clear.href);
+        for (const [key, value] of new FormData(filters)) {
+            if (value.trim()) url.searchParams.set(key, value.trim());
+        }
+        clear.hidden = !url.search;
+        list.setAttribute('aria-busy', 'true');
+        error.hidden = true;
+        try {
+            const request = new URL(url);
+            request.searchParams.set('fragment', 'reviews');
+            const response = await fetch(request, {signal:controller.signal});
+            if (response.redirected) return location.assign(response.url);
+            if (!response.ok) throw new Error();
+            const html = await response.text();
+            if (controller.signal.aborted) return;
+            list.innerHTML = html;
+            history.replaceState(history.state, '', url);
+        } catch {
+            if (!controller.signal.aborted) error.hidden = false;
+        } finally {
+            if (pending === controller) list.removeAttribute('aria-busy');
+        }
+    }
+    filters.addEventListener('change', event => {
+        if (event.target.matches('select')) updateReviews();
+    });
+    filters.elements.q.addEventListener('input', event => {
+        clearTimeout(timer);
+        pending?.abort();
+        if (!event.isComposing) timer = setTimeout(updateReviews, event.target.value ? 220 : 0);
+    });
+    filters.addEventListener('submit', event => {
+        event.preventDefault();
+        updateReviews();
+    });
+    clear.addEventListener('click', event => {
+        event.preventDefault();
+        for (const field of filters.querySelectorAll('input,select')) field.value = '';
+        updateReviews();
+    });
+    error.querySelector('button').addEventListener('click', updateReviews);
+}

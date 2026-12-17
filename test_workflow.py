@@ -296,6 +296,12 @@ class Workflow(unittest.TestCase):
         matches = page(owner, f'/?repo={repo}&requester=1&state=approved&q=THE+FILE+F0-252',
                        '<strong>Compare the file</strong>')
         self.assertNotIn('Second change', matches)
+        fragment = page(owner, f'/?fragment=reviews&repo={repo}&requester=1&state=approved&q=F0-252',
+                        '<strong>Compare the file</strong>', 'badge approved', 'href="' + url + '"')
+        self.assertNotIn('Second change', fragment)
+        self.assertNotIn('<form', fragment)
+        page(owner, '/?fragment=reviews&state=denied', 'No matching reviews.')
+        page(owner, '/?fragment=reviews', 'Compare the file', 'Second change')
         page(owner, f'/?repo={repo}&requester=2&state=approved', 'No matching reviews.')
         page(owner, '/?q=missing+title', 'No matching reviews.')
         post(reviewer, url, action='comment', side=2, path='example.txt', kind='comment',

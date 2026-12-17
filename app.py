@@ -206,9 +206,6 @@ def home():
     repo = request.args.get('repo', '')
     requester = request.args.get('requester', type=int)
     state = request.args.get('state', '')
-    repos = sorted(rows('SELECT id,url FROM repos'), key=lambda r: (repo_name(r['url']).casefold(), r['url']))
-    requesters = rows('''SELECT id,name FROM users WHERE id=? OR id IN (SELECT owner FROM reviews)
-                         ORDER BY name''', g.user['id'])
     reviews = rows(f'''SELECT reviews.*,repos.url repo_url,users.name requester,{REVIEW_TIMES}
                        FROM reviews JOIN repos ON repos.id=reviews.repo
                        JOIN users ON users.id=reviews.owner
@@ -218,10 +215,16 @@ def home():
     if query:
         needle = query.casefold()
         reviews = [review for review in reviews if needle in rich_text.plain_title(review['title']).casefold()]
+    filtered = bool(query or repo or requester or state)
+    if request.args.get('fragment') == 'reviews':
+        return render_template('review_list.html', reviews=reviews, filtered=filtered)
+    repos = sorted(rows('SELECT id,url FROM repos'), key=lambda r: (repo_name(r['url']).casefold(), r['url']))
+    requesters = rows('''SELECT id,name FROM users WHERE id=? OR id IN (SELECT owner FROM reviews)
+                         ORDER BY name''', g.user['id'])
     imports = rows("""SELECT * FROM repo_imports WHERE state IN ('queued','running')
                       OR (state='failed' AND owner=?) ORDER BY created,rowid""", g.user['id'])
     return render_template('home.html', repos=repos, imports=imports, reviews=reviews, requesters=requesters, query=query,
-                           selected_repo=repo, selected_requester=requester, selected_state=state,
+                           selected_repo=repo, selected_requester=requester, selected_state=state, filtered=filtered,
                            new_repo=request.args.get('new_repo', ''), jira_url=jira_origin())
 
 

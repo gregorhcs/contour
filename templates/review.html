@@ -29,7 +29,7 @@
 <label>From<select name="old">{% for r in revisions[:-1] %}<option value="{{ r.number }}" {% if r.number==low %}selected{% endif %}>{{ r.number|revision_label }} · {% if r['count'] > 1 %}{{ r['count'] }} commits · {% endif %}{{ commit_summary(r.source, subjects.get(r.source)) }}</option>{% endfor %}</select></label>
 <span aria-hidden="true">→</span>
 <label>To<select name="new">{% for r in revisions[1:] %}<option value="{{ r.number }}" {% if r.number==high %}selected{% endif %}>{{ r.number|revision_label }} · {% if r['count'] > 1 %}{{ r['count'] }} commits · {% endif %}{{ commit_summary(r.source, subjects.get(r.source)) }}</option>{% endfor %}</select></label>
-<button class="primary">Compare</button>
+<noscript><button class="primary">Compare</button></noscript>
 </form>
 {% endif %}
 {% if tab == 'files' %}
