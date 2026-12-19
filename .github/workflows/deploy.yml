@@ -33,11 +33,16 @@ jobs:
           tags: |
             ghcr.io/gregorhcs/contour:latest
             ghcr.io/gregorhcs/contour:sha-${{ github.sha }}
-            
-      - name: Trigger Coolify deployment
+
+      - name: Trigger deployment webhook
         env:
-          COOLIFY_WEBHOOK: ${{ secrets.COOLIFY_WEBHOOK }}
-          COOLIFY_TOKEN: ${{ secrets.COOLIFY_TOKEN }}
+          DEPLOY_WEBHOOK: ${{ secrets.DEPLOY_WEBHOOK }}
+          DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
         run: |
-          curl --fail --request POST "$COOLIFY_WEBHOOK" \
-            --header "Authorization: Bearer $COOLIFY_TOKEN"
+          if [ -z "$DEPLOY_WEBHOOK" ]; then
+            echo "No deployment webhook configured. Skipping."
+            exit 0
+          fi
+
+          curl --fail --request POST "$DEPLOY_WEBHOOK" \
+            --header "Authorization: Bearer $DEPLOY_TOKEN"
