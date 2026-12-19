@@ -175,7 +175,7 @@ class Workflow(unittest.TestCase):
         self.assertGreater(storage['total'], 0)
         self.assertEqual(storage['mode'], 'Full clone')
         home = page(owner, '/', 'Jira settings', 'Revision #1', 'Search reviews',
-                    'All requesters', 'All states', 'All authors', 'All branches')
+                    'All requesters', 'All states', 'data-clear-filters>Reset</a>', 'All authors', 'All branches')
         self.assertNotIn('selected>owner', home)
         self.assertNotIn('selected>Open', home)
         self.assertNotIn('data-edit-commit', home)

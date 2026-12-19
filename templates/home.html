@@ -35,7 +35,7 @@
 <label>Repository<select name="repo"><option value="">All repositories</option>{% for repo in repos %}<option value="{{ repo.id }}" {% if repo.id == selected_repo %}selected{% endif %}>{{ repo.url|repo_name }}</option>{% endfor %}</select></label>
 <label>Requester<select name="requester"><option value="">All requesters</option>{% for user in requesters %}<option value="{{ user.id }}" {% if user.id == selected_requester %}selected{% endif %}>{{ user.name }}</option>{% endfor %}</select></label>
 <label>State<select name="state"><option value="">All states</option>{% for state in ('open','approved','denied','archived') %}<option value="{{ state }}" {% if state == selected_state %}selected{% endif %}>{{ state|capitalize }}</option>{% endfor %}</select></label>
-<a href="{{ url_for('home') }}" data-clear-filters {% if not filtered %}hidden{% endif %}>Clear</a>
+<a href="{{ url_for('home') }}" data-clear-filters>Reset</a>
 <noscript><button>Filter</button></noscript>
 </form>
 <p role="alert" data-filter-error hidden>Could not update reviews. <button type="button">Retry</button></p>

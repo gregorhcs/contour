@@ -358,7 +358,6 @@ if (filters) {
         for (const [key, value] of new FormData(filters)) {
             if (value.trim()) url.searchParams.set(key, value.trim());
         }
-        clear.hidden = !url.search;
         list.setAttribute('aria-busy', 'true');
         error.hidden = true;
         try {
