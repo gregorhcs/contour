@@ -27,8 +27,8 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
-		  # Uncomment if the Dockerfile is in a custom location
-		  # file: deploy/registry.Dockerfile
+          # Uncomment if the Dockerfile is in a custom location
+          # file: deploy/registry.Dockerfile
           push: true
           tags: |
             ghcr.io/gregorhcs/contour:latest
